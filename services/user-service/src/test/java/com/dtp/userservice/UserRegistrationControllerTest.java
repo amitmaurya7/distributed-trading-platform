@@ -1,15 +1,19 @@
 package com.dtp.userservice;
 
+import com.dtp.userservice.config.SecurityConfig;
 import com.dtp.userservice.controller.UserRegistrationController;
 import com.dtp.userservice.dto.request.UserRegistrationRequest;
 import com.dtp.userservice.dto.response.UserRegistrationResponse;
 import com.dtp.userservice.enums.UserStatus;
+import com.dtp.userservice.service.AuthenticationService;
 import com.dtp.userservice.service.UserRegistrationService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.json.JsonCompareMode;
@@ -31,6 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+@Import(SecurityConfig.class)
 @WebMvcTest(UserRegistrationController.class)
 class UserRegistrationControllerTest {
 
@@ -39,6 +44,8 @@ class UserRegistrationControllerTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @MockitoBean UserRegistrationService service;
+    @MockitoBean JwtDecoder decoder;
+    @MockitoBean AuthenticationService authentication;
 
     @Test
     void returnsOnlyPublicFieldsAndAcceptsOptionalLastName() throws Exception {
