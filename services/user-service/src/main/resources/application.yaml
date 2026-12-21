@@ -8,6 +8,12 @@ spring:
   profiles:
     active: local
 
+  datasource:
+    hikari:
+      data-source-properties:
+        # PostgreSQL error details can include the conflicting email or row values.
+        logServerErrorDetail: false
+
   jpa:
     hibernate:
       ddl-auto: validate
