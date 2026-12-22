@@ -30,7 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
-@Import(PostgresTestConfig.class)
+@Import({PostgresTestConfig.class, JwtTestConfig.class})
 @AutoConfigureMockMvc
 class UserRegistrationIntegrationTest {
 
