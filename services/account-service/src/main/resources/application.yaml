@@ -10,6 +10,7 @@ spring:
   jackson:
     deserialization:
       fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
 
   datasource:
     hikari:

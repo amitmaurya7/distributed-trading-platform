@@ -14,6 +14,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -96,6 +97,9 @@ public class WalletTransaction {
     )
     private String description;
 
+    @Column(name = "balance_after", precision = 19, scale = 4, updatable = false)
+    private BigDecimal balanceAfter;
+
     @CreatedDate
     @Column(
             name = "created_at",
@@ -121,6 +125,21 @@ public class WalletTransaction {
         this.referenceId = referenceId;
         this.description = description;
         this.status = TransactionStatus.PENDING;
+    }
+
+    @PrePersist
+    private void alignTimestampPrecision() {
+        // Match PostgreSQL precision on both the initial response and replay.
+        createdAt = createdAt.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    }
+
+    public void completeWithBalance() {
+        complete();
+        balanceAfter = account.getAvailableBalance();
+    }
+
+    public BigDecimal getBalanceAfter() {
+        return balanceAfter;
     }
 
     public void complete() {
