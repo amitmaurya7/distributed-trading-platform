@@ -47,3 +47,46 @@ Consider pagination and a schema-owner migration indexing accounts(user_id, id) 
 With Java 21 and Docker available, run `sh mvnw clean verify` from this directory.
 Persistence tests use disposable PostgreSQL containers and load the sibling User Service migrations
 from the repository. The identity integration tests use a loopback HTTP stub.
+
+## Simulated wallet
+
+Apply User Service Flyway V2 before starting this version of Account Service.
+No calls move real money. The same bearer authentication and ownership checks apply to
+all wallet routes. Only ACTIVE CASH accounts can use the wallet, including history and retries.
+
+- POST `/api/v1/accounts/{id}/deposit` with `{"amount":5000.00}`
+- POST `/api/v1/accounts/{id}/withdraw` with `{"amount":2000.00}`
+- GET `/api/v1/accounts/{id}/transactions?page=0&size=20` returns an array ordered by
+  creation time descending, then ID descending. Page ranges from 0 to 10000 and size from 1 to 100.
+  Concurrent inserts can shift subsequent offset pages.
+
+Both POST routes require JSON with one positive plain decimal number, up to 15 integer
+and four fractional digits. The smallest unit is 0.0001. Quoted numbers, exponential notation,
+extra fields and excess precision are rejected with 400. Use a fresh, non-secret
+`Idempotency-Key` header per operation, preferably a UUID. Keys are case-sensitive and
+contain 1–100 ASCII letters, digits, periods, underscores, colons or hyphens.
+The key is visible as referenceId in the response and history.
+
+Example deposit response (201 on creation, 200 on replay)
+
+```json
+{"id":42,"type":"DEPOSIT","amount":5000.0000,"status":"COMPLETED","referenceId":"fund-42","createdAt":"2026-01-20T12:00:00.123456","balanceAfter":5000.0000}
+```
+
+After authentication, the database transaction locks the owned account for writing.
+All wallet writers must take that lock before checking the outcome or changing available funds.
+PostgreSQL's default READ COMMITTED isolation lets a waiting writer see the committed outcome.
+The account version, balance and completed entry commit together. Blocked funds stay untouched.
+
+A retry with the same account, operation, key and numeric amount returns the original
+transaction and historical balance, even after later activity. Use the account GET for the
+current balance. A changed amount returns 409. The same key on another account or operation
+is independent. Retry uncertain outcomes with the original key. Rejected operations
+(including insufficient funds, balance overflow and inactive accounts) return 409 for business
+conflicts and do not create a record or reserve a new key. A later retry can therefore succeed.
+
+V2 adds balance_after and a partial unique index covering entries with that snapshot.
+Older records retain their original references, with null balanceAfter and no replay guarantee.
+Keep completed outcomes for as long as retries are supported. Before separating schemas,
+transfer wallet and account migration ownership together and plan replacement of the shared
+users foreign key. Account Service Flyway stays disabled in normal operation.
