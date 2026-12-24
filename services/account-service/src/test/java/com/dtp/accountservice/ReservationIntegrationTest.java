@@ -215,4 +215,66 @@ class ReservationIntegrationTest {
                 () -> wallet.apply(8, id, WITHDRAWAL, "debit", BigDecimal.ONE)));
         balances("209", "800", 3);
     }
+
+    @Test
+    void releaseRequiresRealHoldAndLedger() {
+        assertThatThrownBy(() -> reservations.releaseAccepted(ref, command)).hasMessageContaining("No accepted");
+        reservations.apply(ref, RESOLVE, command);
+        assertThatThrownBy(() -> reservations.releaseAccepted(ref, command)).hasMessageContaining("ledger");
+        balances("1000", "0", 0);
+    }
+
+    @Test
+    void concurrentAcceptedReleaseAfterRestriction() throws Exception {
+        reservations.apply(ref, RESERVE, command);
+        db.update("update accounts set status='BLOCKED' where id=?", id);
+        race(List.of(() -> reservations.releaseAccepted(ref, command), () -> reservations.releaseAccepted(ref, command)));
+        assertThat(reservations.releaseAccepted(ref, command).releasedAmount()).isEqualByComparingTo("800");
+        balances("1000", "0", 2);
+    }
+
+    @Test
+    void unsafeReleaseRollsBack() {
+        reservations.apply(ref, RESERVE, command);
+        db.update("update accounts set blocked_balance=799 where id=?", id);
+        assertThatThrownBy(() -> reservations.releaseAccepted(ref, command)).hasMessageContaining("Unsafe");
+        db.update("update accounts set blocked_balance=800,available_balance=999999999999999 where id=?", id);
+        assertThatThrownBy(() -> reservations.releaseAccepted(ref, command)).hasMessageContaining("Unsafe");
+        assertThat(reservations.apply(ref, CHECK, command).state()).isEqualTo(HELD);
+        balances("999999999999999", "800", 1);
+    }
+
+    private ResultActions acceptedRelease(String token) throws Exception {
+        return mvc.perform(post("/internal/v1/reservations/" + ref + "/RELEASE")
+                .header("Authorization", "Bearer " + token)
+                .header("X-Accepted-Order", "true")
+                .contentType("application/json")
+                .content("{\"ownerId\":8,\"accountId\":" + id + ",\"amount\":800}"));
+    }
+
+    @Test
+    void strictReleaseRequiresServiceIdentityAndSurvivesLedgerWriteFailure(CapturedOutput output) throws Exception {
+        reservations.apply(ref, RESERVE, command);
+        when(identities.verify("valid-user")).thenReturn(8L);
+        acceptedRelease("valid-user").andExpect(status().isUnauthorized());
+        acceptedRelease("wrong").andExpect(status().isUnauthorized());
+        db.execute("alter table wallet_transactions add constraint simulate_release_failure check (account_id<>"
+                + id + " or transaction_type<>'ORDER_RELEASE')");
+        try {
+            acceptedRelease(SECRET).andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.detail").value("Account operation failed."));
+            balances("200", "800", 1);
+            assertThat(reservations.apply(ref, CHECK, command).state()).isEqualTo(HELD);
+        } finally {
+            db.execute("alter table wallet_transactions drop constraint simulate_release_failure");
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            acceptedRelease(SECRET).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.reference").value(ref.toString()))
+                    .andExpect(jsonPath("$.state").value("RELEASED"))
+                    .andExpect(jsonPath("$.releasedAmount").value(800));
+        }
+        balances("1000", "0", 2);
+        assertThat(output.getAll()).doesNotContain(SECRET, "valid-user");
+    }
 }

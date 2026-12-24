@@ -107,3 +107,16 @@ The V2 ledger index separates these entries from deposits and withdrawals with i
 references. Near the NUMERIC limit, a deposit must leave enough space in available funds
 to return outstanding order holds. This check only sums holds when the combined balance
 could exceed column precision. Failed deposits do not consume a wallet key.
+
+## Accepted-order release
+
+Order cancellation uses the existing authenticated RELEASE URL with the additional
+X-Accepted-Order: true header. The header selects stricter checks and grants no authority.
+Under the same reservation lock, require a matching HELD or RELEASED record and completed
+ORDER_BLOCK. Reuse the idempotent release and verify the completed ORDER_RELEASE before
+returning reference, state and releasedAmount. A missing reservation or compensation-only
+fence cannot prove refund. Ordinary placement compensation keeps its prior fence semantics.
+
+The owned wallet lock protects both balances. Reject insufficient blocked funds or overflow.
+For an amount A, available increases by A, blocked decreases by A and their sum is unchanged.
+Restriction after placement does not prevent returning funds. A conflict requires review.

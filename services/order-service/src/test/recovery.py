@@ -55,7 +55,8 @@ def call(url, expected, body=None, token=None, key=None):
     if key:
         headers["Idempotency-Key"] = key
     try:
-        response = HTTP.open(Request(url, json.dumps(body).encode() if body else None, headers), timeout=20)
+        response = HTTP.open(Request(url, json.dumps(body).encode() if body else None, headers,
+                                     method="POST" if url.endswith("/cancel") else None), timeout=20)
     except HTTPError as error:
         response = error
     if isinstance(expected, tuple):
@@ -74,6 +75,7 @@ resume = threading.Event()
 
 class FaultProxy(BaseHTTPRequestHandler):
     mode = "normal"
+    cancellation = "normal"
 
     def log_message(self, *args):
         pass
@@ -89,11 +91,20 @@ class FaultProxy(BaseHTTPRequestHandler):
         else:
             body = self.rfile.read(int(self.headers["Content-Length"]))
         mode = self.mode if self.path.endswith("/RESERVE") else "normal"
+        strict = self.headers.get("X-Accepted-Order") == "true"
+        if strict:
+            assert self.path.endswith("/RELEASE")
+            mode = self.cancellation
+        if mode == "offline":
+            self.send_error(503)
+            return
         if mode == "before":
             time.sleep(2)
             return
         request = Request(accounts + self.path, body, {"Content-Type": "application/json",
                                                       "Authorization": self.headers["Authorization"]})
+        if strict:
+            request.add_header("X-Accepted-Order", "true")
         with HTTP.open(request, timeout=10) as response:
             data = response.read()
         if mode == "crash":
@@ -184,7 +195,7 @@ def verify():
     orders = orders_url()
     reconcile("crash", "ACCEPTED")
     assert call(orders, 200, body, jwt, "after") == original
-    call(orders, 200, body, jwt, "crash")
+    second = call(orders, 200, body, jwt, "crash")
     check(6000, 4000, 2, 0, 2)
     print("Restart reconciled committed hold", flush=True)
 
@@ -212,6 +223,74 @@ def verify():
     check(2000, 8000, 4, 1, 3)
     assert call(orders + "/me?status=PENDING", 200, token=jwt)["totalElements"] == 3
     print("User release denied, concurrent 4000 orders against 6000 returned 201 and 409", flush=True)
+
+
+    def cancel_url(order):
+        return orders + "/" + str(order["id"]) + "/cancel"
+
+    def verify_refund(order, available, blocked, releases):
+        cancelled = dict(order, status="CANCELLED")
+        assert call(cancel_url(order), 200, token=jwt) == cancelled
+        wallet = call(account, 200, token=jwt)
+        assert (wallet["availableBalance"], wallet["blockedBalance"]) == (available, blocked)
+        assert available + blocked == 10000
+        assert sql("select count(*) from wallet_transactions where transaction_type='ORDER_BLOCK'") == "4"
+        assert sql("select count(*) from wallet_transactions where transaction_type='ORDER_RELEASE'") == str(releases)
+        assert sql(f"""select count(*) from order_placements p join wallet_reservations r using(reference)
+                       join wallet_transactions w on w.reference_id=p.reference::text
+                       where p.order_id={order['id']} and p.state='ACCEPTED' and r.state='RELEASED'
+                       and w.transaction_type='ORDER_RELEASE' and w.amount=r.amount""") == "1"
+
+    for mode in ("offline", "before", "after"):
+        FaultProxy.cancellation = mode
+        call(cancel_url(original), 503, token=jwt)
+        assert call(orders + "/" + str(original["id"]), 200, token=jwt)["status"] == "CANCELLING"
+        if mode != "after":
+            check(2000, 8000, 4, 1, 3)
+    FaultProxy.cancellation = "normal"
+    verify_refund(original, 4000, 6000, 2)
+    assert call(orders, 200, body, jwt, "after") == dict(original, status="CANCELLED")
+    print("Cancellation survived outage, pre-delivery timeout and lost refund response", flush=True)
+
+    committed.clear()
+    resume.clear()
+    FaultProxy.cancellation = "crash"
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(call, cancel_url(second), 503, None, jwt)
+        assert committed.wait(10)
+        PROCESSES[-1].kill()
+        PROCESSES[-1].wait()
+        resume.set()
+        try:
+            pending.result()
+        except ConnectionError:
+            pass
+    assert sql(f"select status from orders where id={second['id']}") == "CANCELLING"
+    assert sql("select count(*) from wallet_transactions where transaction_type='ORDER_RELEASE'") == "3"
+    FaultProxy.cancellation = "normal"
+    sql("update orders set cancel_retry_at=now() where status='CANCELLING'")
+    orders = orders_url()
+    for _ in range(60):
+        if sql("select count(*) from orders where status='CANCELLED'") == "2":
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError("Restart failed to finalize refund")
+    verify_refund(second, 6000, 4000, 3)
+    remaining = call(orders + "/me?status=PENDING", 200, token=jwt)["content"][0]
+    barrier = threading.Barrier(2)
+
+    def cancel_concurrently(_):
+        barrier.wait(10)
+        return call(cancel_url(remaining), 200, token=jwt)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(cancel_concurrently, range(2))) == [dict(remaining, status="CANCELLED")] * 2
+    verify_refund(remaining, 10000, 0, 4)
+    assert call(orders + "/me?status=CANCELLED", 200, token=jwt)["totalElements"] == 3
+    sql("update users set status='BLOCKED'")
+    call(cancel_url(second), 401, token=jwt)
+    print("Restart completed refund, concurrent cancel restored 10000/0, blocked JWT denied", flush=True)
 
 
 if __name__ == "__main__":

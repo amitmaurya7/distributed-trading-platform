@@ -4,6 +4,7 @@ import com.dtp.accountservice.service.ReservationService;
 import com.dtp.accountservice.service.ReservationService.Action;
 import com.dtp.accountservice.service.ReservationService.Command;
 import com.dtp.accountservice.service.ReservationService.Receipt;
+import com.dtp.accountservice.service.ReservationService.Refund;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,6 +19,11 @@ public class ReservationController {
 
     public ReservationController(ReservationService reservations) {
         this.reservations = reservations;
+    }
+
+    @PostMapping(value = "/internal/v1/reservations/{reference}/RELEASE", headers = "X-Accepted-Order=true")
+    public Refund releaseAccepted(@PathVariable UUID reference, @Valid @RequestBody Command command) {
+        return reservations.releaseAccepted(reference, command);
     }
 
     @PostMapping("/internal/v1/reservations/{reference}/{action}")

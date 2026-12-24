@@ -3,12 +3,16 @@ package com.dtp.orderservice.controller;
 import com.dtp.orderservice.dto.request.PlaceOrderRequest;
 import com.dtp.orderservice.dto.response.OrderResponse;
 import com.dtp.orderservice.enums.OrderStatus;
+import com.dtp.orderservice.exception.PlacementException;
+import com.dtp.orderservice.service.CancellationService;
 import com.dtp.orderservice.service.OrderService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,12 +24,16 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
+
 @RestController
 @RequestMapping("/api/v1/orders")
 public class OrderController {
     private final OrderService orders;
+    private final CancellationService cancellations;
 
-    public OrderController(OrderService orders) {
+    public OrderController(OrderService orders, CancellationService cancellations) {
+        this.cancellations = cancellations;
         this.orders = orders;
     }
 
@@ -35,6 +43,15 @@ public class OrderController {
             @RequestBody @Valid PlaceOrderRequest request) {
         var outcome = orders.place(owner, key, request);
         return ResponseEntity.status(outcome.created() ? 201 : 200).body(outcome.order());
+    }
+
+    @PostMapping("/{id}/cancel")
+    public OrderResponse cancel(@AuthenticationPrincipal Long owner, @PathVariable @Positive long id,
+                                HttpServletRequest request) throws IOException {
+        if (request.getContentLengthLong() > 0 || request.getInputStream().read() != -1) {
+            throw new PlacementException(HttpStatus.BAD_REQUEST, "Cancellation takes no body.");
+        }
+        return cancellations.cancel(owner, id);
     }
 
     @GetMapping("/{id}")
