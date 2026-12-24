@@ -1,0 +1,100 @@
+# Simulated LIMIT BUY placement
+
+Order Service listens on 8084. Apply User Service Flyway V1–V3 first. Then start User (8081),
+Market Data (8083), Account (8082) and Order services. Account and Order keep Flyway disabled
+and validate their mappings. All services currently use one PostgreSQL schema. Use separate roles
+with narrowly scoped privileges. Order writes order_placements and orders. Account writes
+wallet_reservations, accounts and wallet_transactions. No service writes another service's tables.
+
+## Trust boundaries
+
+Set ORDER_RESERVATION_TOKEN in Order and Account only to the same independently generated,
+random 32-byte secret encoded as 64 hex characters. Provision through a secret manager and
+rotate on both services together. Missing or malformed configuration disables privileged access.
+Do not use a JWT signing key here. A dedicated stateless Account SecurityFilterChain authenticates
+this machine bearer credential with a constant-time comparison and grants wallet:reserve only on
+internal reservation POSTs. Never log Authorization, enable wire logging or publish internal routes.
+Restrict ingress to Order Service. Treat compromise of this credential as wallet write access.
+
+Configure USER_SERVICE_BASE_URL, MARKET_DATA_SERVICE_BASE_URL and ACCOUNT_SERVICE_BASE_URL
+as trusted origins. Order outbound HTTP requires HTTPS except for loopback. Redirects are disabled.
+Connection and read timeouts default to 1s and 3s. Only User Service receives the user's bearer
+token, for GET /api/v1/users/me. Its active-user check and the stock status check are point-in-time
+checks before placement. The account owner and ACTIVE CASH status are checked under a wallet lock.
+
+## Public API
+
+Use Authorization with a user bearer token on every route. POST /api/v1/orders requires one
+Idempotency-Key (1–100 ASCII letters, digits, dots, underscores, hyphens or colons).
+
+```json
+{"accountId":101,"instrumentId":1,"orderType":"LIMIT","orderSide":"BUY","quantity":5,"price":1200.0000}
+```
+
+Only active STOCK instruments are eligible. The limit price comes from the request.
+A simulated quote may be missing. Fees and taxes are zero. Both quantity and price allow
+positive plain decimals with at most 15 integer and four fractional digits. Their exact product
+must fit NUMERIC(19,4) without rounding. Fractional simulated shares are allowed within these limits.
+
+201 on first acceptance, 200 when replaying a successful request
+
+```json
+{"id":501,"accountId":101,"instrumentId":1,"orderType":"LIMIT","orderSide":"BUY","quantity":5.0000,"price":1200.0000,"reservedAmount":6000.0000,"filledQuantity":0.0000,"status":"PENDING"}
+```
+
+PENDING means funds were reserved. No matching, settlement or execution takes place.
+GET /api/v1/orders/{id} returns the owner's order. GET /api/v1/orders/me?page=0&size=20&status=PENDING
+returns content, page, size, totalElements and totalPages, ordered by createdAt then ID descending.
+Status is optional. Page is 0–10000, size 1–100. Only orders with verified owner IDs are exposed.
+Legacy rows without owner snapshots and intermediate placement attempts are excluded.
+
+Validation errors return 400, authentication failures 401, foreign or missing resources 404,
+and conflicts 409. A 503 can mean the reservation outcome is unknown. After any timeout or
+server error, retry the identical request with the SAME key. Never switch keys to resolve
+uncertainty. A new key may create a second order. Invalid input and failed market validation
+precede durable registration. Once registered, a key is bound to the verified user and this
+placement operation, including account, instrument, normalized price and quantity. Durable
+denials and abandoned attempts need a new key for a fresh placement. Retain placement and
+reservation records, including negative decisions, for the complete retry lifetime.
+
+## Recovery protocol
+
+1. Authenticate and validate. For a new key check the instrument by ID. Commit RESERVING
+   with a unique UUID using PostgreSQL ON CONFLICT. Only the winning insert sends RESERVE.
+2. POST /internal/v1/reservations/{uuid}/{action} carries ownerId, accountId and amount.
+   Account serializes by UUID, rejects mismatched commands, then locks the owned account
+   using the same pessimistic lock as deposits and withdrawals. HELD, both balance changes,
+   account version and COMPLETED ORDER_BLOCK commit together. NOT_FOUND and REJECTED are
+   also durable. A receipt names its UUID and decision. HTTP failures are never proof of denial.
+3. Under an Order placement row lock, HELD creates one PENDING order and marks ACCEPTED
+   atomically. Denials become NOT_FOUND or REJECTED. A client retry during RESERVING uses
+   CHECK. UNKNOWN returns 503. Lost responses after final acceptance replay the stored order.
+4. Each scheduled pass claims due rows with SKIP LOCKED and commits a new retry time before
+   HTTP. RESOLVE reads a committed wallet outcome or records RELEASED if the reservation
+   never arrived. This fences delayed requests after a pre-send crash. A lost HELD response
+   or failed final database commit is recovered by retrying acceptance against the same UUID.
+5. If still unresolved at the abandonment deadline, the worker first commits RELEASING.
+   This decision and acceptance serialize on the same placement row. ACCEPTED rows cannot
+   enter RELEASING and stale HELD responses cannot accept after that decision. RELEASE
+   restores a HELD amount and writes ORDER_RELEASE exactly once, including for a subsequently
+   restricted account. It also fences absent reservations. Lost release responses are retried
+   until the placement is RELEASED. No public release or cancellation route exists.
+
+Order and wallet transactions are independent. No database lock is held during HTTP.
+Temporary discrepancies are possible. Recovery requires healthy services, valid credentials
+and a functioning scheduler. Monitor overdue RESERVING and RELEASING rows. Defaults are a
+10-second fixed delay, 30-second retry interval, 300-second abandonment threshold and 20 rows
+per pass (maximum 100). Tune placement.recovery-delay-ms, retry-seconds, abandon-seconds and
+batch-size for throughput. The threshold is evaluated on claim, not a guaranteed completion time.
+
+V3 preserves existing foreign keys. Before splitting databases, migrate placement and reservation
+tables with their owners, replace shared foreign keys with service-level integrity checks,
+and preserve UUIDs, terminal decisions and ledger history across cutover.
+
+## Verification
+
+Run Java 21 Maven clean verify from each service directory with Docker available. After packaging
+all four services, run `python3 src/test/recovery.py` from order-service with Java 21 on PATH.
+The opt-in test uses a disposable PostgreSQL 16 container and temporary local services, injects
+timeouts and process death, then checks balances, ledger counts, acceptance and compensation.
+It requires no development database or stored credentials.
