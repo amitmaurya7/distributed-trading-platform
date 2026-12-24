@@ -1,6 +1,6 @@
 # Simulated LIMIT order placement
 
-Order Service listens on 8084. Apply User Service Flyway V1–V5 first. Then start User (8081),
+Order Service listens on 8084. Apply User Service Flyway V1–V6 first. Then start User (8081),
 Market Data (8083), Account (8082), Portfolio (8086) and Order services. Only User runs Flyway.
 The other services keep Flyway disabled
 and validate their mappings. All services currently use one PostgreSQL schema. Use separate roles
@@ -80,7 +80,7 @@ reservation records, including negative decisions, for the complete retry lifeti
    enter RELEASING and stale HELD responses cannot accept after that decision. RELEASE
    restores a HELD amount and writes ORDER_RELEASE exactly once, including for a subsequently
    restricted account. It also fences absent reservations. Lost release responses are retried
-   until the placement is RELEASED. No public release or cancellation route exists.
+   until the placement is RELEASED. Public cancellation uses the separate workflow below.
 
 Order and wallet transactions are independent. No database lock is held during HTTP.
 Temporary discrepancies are possible. Recovery requires healthy services, valid credentials
@@ -103,37 +103,44 @@ It requires no development database or stored credentials.
 
 ## Cancelling an unfilled order
 
-For cancellation, apply at least User Service Flyway V4, upgrade Account Service, then upgrade all Order Service
-readers and workers before enabling cancellations. Older enum readers cannot decode
-CANCELLING. No backfill is required for accepted V3 orders.
+Apply User Service Flyway V6, upgrade Portfolio, then upgrade Order readers and workers.
+Do not enable SELL cancellation with older workers that can only process BUY cancellations.
+Existing accepted V5 SELL holds require no backfill. Keep V6 on rollback and reconcile any
+CANCELLING orders before disabling workers. A generic release is never a fallback.
 
 Send POST /api/v1/orders/{id}/cancel with the user's bearer token and an empty body.
 The order ID is the retry identity. No Idempotency-Key or user-supplied wallet data
 is needed. A 200 response is the persisted order with status CANCELLED, including
 on replay. Both detail and history expose the current status, as does replaying the
 original placement key. Filter history by status=CANCELLING or status=CANCELLED.
-reservedAmount always describes the original hold. Read the wallet for current balances.
+For BUY, reservedAmount describes the original cash hold. SELL omits it. A cancelled SELL
+retains its original quantity, price and zero filledQuantity. Example 200 response
+
+```json
+{"id":701,"accountId":101,"instrumentId":1,"orderType":"LIMIT","orderSide":"SELL","quantity":4.0000,"price":1500.0000,"filledQuantity":0.0000,"status":"CANCELLED"}
+```
 
 - 400 indicates an invalid ID or request body. 401 indicates invalid authentication.
 - 404 hides missing and foreign orders. 409 means the order is ineligible.
 - On 503, timeout or any ambiguous error, retry the same URL. If the initial database
   transaction never committed, only a caller retry can establish intent.
 
-### State and money
+### State and release routing
 
-1. Lock the owned order FOR UPDATE. Require PENDING, unfilled LIMIT BUY and matching
-   ACCEPTED placement, checking owner, account, instrument, quantity, price and exact
-   reserved amount. Commit CANCELLING and its retry deadline before any wallet call.
-   CANCELLING is inactive and funds may still be blocked. Never revert to PENDING.
-2. Send the original placement UUID, owner, account and historical amount to RELEASE
-   with X-Accepted-Order: true. Account authenticates the service, checks ledger evidence
-   and returns the released amount. An ordinary placement fence alone cannot confirm
-   cancellation. Neither service holds an Order database lock during the exchange.
-3. Only a matching RELEASED receipt with the exact amount permits CANCELLING to become
-   CANCELLED. This update and the initial claim increment the order version. The placement
-   stays ACCEPTED forever. Retries during CANCELLING may send the same command concurrently.
-   The wallet serializes them by UUID and commits exactly one balance movement. CANCELLED
-   is terminal and replays without a wallet call.
+1. Lock the owned order FOR UPDATE. Require an unfilled PENDING LIMIT order and an ACCEPTED
+   placement matching owner, side, account, instrument, quantity and price. Verify the BUY
+   cash amount or the absence of reserved cash for SELL. Commit CANCELLING and its retry
+   deadline before HTTP. The order is inactive while cash or shares may still be blocked.
+2. Dispatch exactly one operation using the original placement UUID. BUY calls Account
+   RELEASE with X-Accepted-Order: true and verifies the ledger-backed cash refund.
+   SELL calls Portfolio CANCEL using ORDER_SHARE_TOKEN and verifies the original UUID,
+   cancelled order ID, command (owner, account, instrument and quantity) and RELEASED state.
+   No wallet or trade writes occur on SELL. No Order transaction spans the network call.
+3. Persist CANCELLED only after confirmation. Both transitions increment the order version.
+   ACCEPTED placement and original key are retained. Retry during CANCELLING uses the same
+   command. A completed replay returns the current order without another release call.
+   If the process dies before delivery or after Portfolio commits, the same recovery worker
+   resumes the intent. Portfolio replays the durable proof even if shares have been reused.
 
 Future matching must acquire the same order lock and recheck status and filled quantity,
 or atomically claim execution with a version-checked UPDATE restricted to eligible status
@@ -146,13 +153,13 @@ before releasing that lock. No matching or partial-fill cancellation is implemen
 The existing Spring scheduler runs a separate cancellation pass at placement.recovery-delay-ms.
 Each pass leases up to placement.batch-size rows (maximum 100) with SKIP LOCKED. Retry
 deadlines use the database clock and exponential backoff from placement.retry-seconds,
-capped at one hour. The worker can resume after restart even when the wallet committed
+capped at one hour. The worker can resume after restart even when the remote service committed
 but the HTTP response or final local commit was lost. Monitor CANCELLING age and retries.
 Transport errors, missing proof, unexpected responses and database outages never imply success.
 
-An authenticated wallet conflict signals inconsistent durable records. Pause automatic
+A release conflict or broken placement link after intent signals inconsistent durable records. Pause automatic
 retries for that order and alert on CANCELLING with cancel_retry_at IS NULL. Investigate
-the placement, reservation and both ledger entries before retrying the original endpoint
+the placement, reservation and cash or share release evidence before retrying the original endpoint
 after repair. A caller retry can also complete a paused cancellation. Never create a new
 reference, mark the order cancelled by hand or edit balances to bypass reconciliation.
 Retain ledger evidence and placement records. Dependency outages can delay completion.
@@ -175,8 +182,8 @@ Use the same authenticated POST /api/v1/orders and Idempotency-Key as BUY.
 
 The normal owner-scoped detail and history routes include sells. No reservedAmount or cash
 movement applies to SELL. Quantity and price must independently fit positive plain NUMERIC(19,4).
-There is no product rounding, short selling, execution or proceeds. SELL cancellation returns
-409. Accepted inventory remains blocked until a future settlement or cancellation workflow.
+There is no product rounding, short selling, execution or proceeds. An unfilled SELL can be cancelled using the endpoint above. Inventory stays blocked until
+confirmed cancellation or future settlement.
 
 Order validates the active identity and ACTIVE STOCK, then commits RESERVING. Order delegates
 account verification to Portfolio, which asks Account to verify the authenticated owner and

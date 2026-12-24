@@ -1,6 +1,9 @@
 package com.dtp.orderservice.service;
 
 import com.dtp.orderservice.client.PlacementClient;
+import com.dtp.orderservice.client.ShareClient;
+import com.dtp.orderservice.service.CancellationStore.Release;
+import com.dtp.orderservice.service.CancellationStore.ShareRelease;
 import com.dtp.orderservice.dto.response.OrderResponse;
 import com.dtp.orderservice.enums.OrderStatus;
 import com.dtp.orderservice.exception.PlacementException;
@@ -12,14 +15,18 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 
+import java.util.Optional;
+
 @Service
 public class CancellationService {
     private static final Logger log = LoggerFactory.getLogger(CancellationService.class);
     private final CancellationStore store;
     private final PlacementClient client;
+    private final ShareClient shares;
     private final OrderService orders;
 
-    public CancellationService(CancellationStore store, PlacementClient client, OrderService orders) {
+    public CancellationService(CancellationStore store, PlacementClient client, ShareClient shares, OrderService orders) {
+        this.shares = shares;
         this.store = store;
         this.client = client;
         this.orders = orders;
@@ -37,20 +44,35 @@ public class CancellationService {
 
     // Both callers use the same committed intent. Never span HTTP with a database transaction.
     private void advance(Target target) {
-        store.begin(target).ifPresent(release -> {
-            try {
-                client.releaseAccepted(release);
-            } catch (PlacementException ex) {
-                if (ex.status() == HttpStatus.CONFLICT) {
-                    store.pause(target);
-                    log.error("Cancellation requires ledger review for order {}", target.id());
-                }
-                throw uncertain();
-            } catch (RestClientException ex) {
-                throw uncertain();
+        Optional<CancellationStore.Instruction> instruction;
+        try {
+            instruction = store.begin(target);
+        } catch (CancellationStore.InconsistentIntent ex) {
+            throw pause(target);
+        }
+        if (instruction.isEmpty()) {
+            return;
+        }
+        try {
+            switch (instruction.get()) {
+                case Release cash -> client.releaseAccepted(cash);
+                case ShareRelease inventory -> shares.releaseAccepted(inventory);
             }
-            store.finish(target);
-        });
+        } catch (PlacementException ex) {
+            if (ex.status() == HttpStatus.CONFLICT) {
+                throw pause(target);
+            }
+            throw uncertain();
+        } catch (RestClientException ex) {
+            throw uncertain();
+        }
+        store.finish(target);
+    }
+
+    private PlacementException pause(Target target) {
+        store.pause(target);
+        log.error("Cancellation requires reservation review for order {}", target.id());
+        return uncertain();
     }
 
     private PlacementException uncertain() {

@@ -2,6 +2,7 @@ package com.dtp.orderservice;
 
 import com.dtp.orderservice.client.PlacementClient;
 import com.dtp.orderservice.service.CancellationStore.Release;
+import com.dtp.orderservice.service.CancellationStore.ShareRelease;
 import com.dtp.orderservice.client.ServiceHttp;
 import com.dtp.orderservice.client.ShareClient;
 import com.dtp.orderservice.dto.request.PlaceOrderRequest;
@@ -193,5 +194,27 @@ class PlacementClientTest {
         assertThatThrownBy(() -> shares.send(sell, RESERVE)).isInstanceOf(PlacementException.class);
         assertThatThrownBy(() -> new ShareClient(origin, TIMEOUT, TIMEOUT, "", "").requireCredential())
                 .isInstanceOf(PlacementException.class);
+    }
+
+    @Test
+    void strictSellRequiresPositiveProofBoundToOriginalOrder() {
+        var shares = new ShareClient(origin, TIMEOUT, TIMEOUT, token, "");
+        var release = new ShareRelease(order.reference(), 15, 7, 1, 2, BigDecimal.ONE);
+        String proof = "{\"reference\":\"" + order.reference() + "\",\"state\":\"RELEASED\",\"cancelledOrderId\":15,"
+                + "\"command\":{\"ownerId\":7,\"accountId\":1,\"instrumentId\":2,\"quantity\":1}}";
+        for (String invalid : new String[]{"", "{}", proof.replace("RELEASED", "HELD"),
+                proof.replace("\"cancelledOrderId\":15,", ""), proof.replace(":15,", ":16,"),
+                proof.replace(":7,", ":8,"), proof.replace(":1}", ":3}")}) {
+            response = invalid;
+            assertThatThrownBy(() -> shares.releaseAccepted(release)).isInstanceOf(PlacementException.class);
+        }
+        response = proof;
+        shares.releaseAccepted(release);
+        assertThat(auth.equals("Bearer " + token)).isTrue();
+        for (int code : new int[]{409, 503}) {
+            status = code;
+            assertThatThrownBy(() -> shares.releaseAccepted(release)).isInstanceOfSatisfying(PlacementException.class,
+                    ex -> assertThat(ex.status().value()).isEqualTo(code));
+        }
     }
 }
