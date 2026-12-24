@@ -10,7 +10,7 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    show-sql: false
     open-in-view: false
     properties:
       hibernate:
@@ -24,5 +24,7 @@ spring:
 management:
   endpoints:
     web:
+      discovery:
+        enabled: false
       exposure:
-        include: health,info
+        include: health
