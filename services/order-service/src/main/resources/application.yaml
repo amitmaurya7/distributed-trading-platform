@@ -7,10 +7,20 @@ spring:
   profiles:
     active: local
 
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
+
+  datasource:
+    hikari:
+      data-source-properties:
+        logServerErrorDetail: false
+
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    show-sql: false
     open-in-view: false
     properties:
       hibernate:
@@ -25,4 +35,17 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health
+
+user-service:
+  base-url: ${USER_SERVICE_BASE_URL:http://localhost:8081}
+  connect-timeout: 1s
+  read-timeout: 3s
+
+placement:
+  account-origin: ${ACCOUNT_SERVICE_BASE_URL:http://localhost:8082}
+  market-origin: ${MARKET_DATA_SERVICE_BASE_URL:http://localhost:8083}
+  recovery-delay-ms: 10000
+  retry-seconds: 30
+  abandon-seconds: 300
+  batch-size: 20

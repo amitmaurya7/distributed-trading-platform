@@ -90,3 +90,20 @@ Older records retain their original references, with null balanceAfter and no re
 Keep completed outcomes for as long as retries are supported. Before separating schemas,
 transfer wallet and account migration ownership together and plan replacement of the shared
 users foreign key. Account Service Flyway stays disabled in normal operation.
+
+## Internal order holds
+
+Apply User Service V3 before rolling out Account Service and then Order Service. Provision
+ORDER_RESERVATION_TOKEN only to those two services. A 32-byte random credential encoded as
+64 hex characters grants the Order Service reservation authority. Missing or malformed
+configuration disables internal requests without disabling ordinary wallet routes. Keep
+/internal offline to public clients and use TLS between hosts. See the
+[placement protocol](../order-service/README.md) for recovery and credential handling.
+
+The UUID reservation record is locked before the owned account. Deposits and withdrawals
+continue to take only the account lock. An ORDER_BLOCK moves available funds to blocked
+funds and ORDER_RELEASE reverses only that reservation, even if the account is now restricted.
+The V2 ledger index separates these entries from deposits and withdrawals with identical
+references. Near the NUMERIC limit, a deposit must leave enough space in available funds
+to return outstanding order holds. This check only sums holds when the combined balance
+could exceed column precision. Failed deposits do not consume a wallet key.

@@ -111,6 +111,24 @@ public class Order {
     @Column(name = "version", nullable = false)
     private Long version;
 
+    @Column(name = "owner_id", updatable = false)
+    private Long ownerId;
+
+    @Column(name = "reserved_amount", precision = 19, scale = 4, updatable = false)
+    private BigDecimal reservedAmount;
+
+    public static Order acceptedBuy(long ownerId, long accountId, long instrumentId, BigDecimal quantity,
+                                    BigDecimal price, BigDecimal reservedAmount) {
+        var order = new Order(accountId, instrumentId, OrderType.LIMIT, OrderSide.BUY, quantity, price);
+        order.ownerId = ownerId;
+        order.reservedAmount = reservedAmount;
+        return order;
+    }
+
+    public BigDecimal getReservedAmount() {
+        return reservedAmount;
+    }
+
     protected Order() {
         // Required by JPA
     }

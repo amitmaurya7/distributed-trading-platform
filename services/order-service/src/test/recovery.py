@@ -1,0 +1,231 @@
+"""Opt-in four-service recovery test. Run after packaging all four services with Java 21."""
+import base64
+import json
+import os
+import re
+import secrets
+import subprocess as sp
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, build_opener, ProxyHandler
+
+SERVICES = Path(__file__).resolve().parents[3]
+HTTP = build_opener(ProxyHandler({}))
+TOKEN = secrets.token_hex(32)
+PASSWORD = secrets.token_hex(24)
+PROCESSES = []
+
+
+def sql(statement):
+    return sp.check_output(["docker", "exec", "-i", container, "psql", "-U", "postgres",
+                            "-v", "ON_ERROR_STOP=1", "-Atq"], input=statement, text=True).strip()
+
+
+def start(name, **config):
+    jar, = (SERVICES / (name + "-service") / "target").glob("*.jar")
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "JAVA_HOME") if k in os.environ}
+    env.update(DB_URL="jdbc:postgresql://" + port + "/postgres", DB_USERNAME="postgres",
+               DB_PASSWORD=PASSWORD, **config)
+    with tempfile.TemporaryFile() as log:
+        proc = sp.Popen(["java", "-Xmx300m", "-jar", str(jar), "--server.address=127.0.0.1",
+                         "--server.port=0", "--management.health.redis.enabled=false"],
+                        env=env, stdout=log, stderr=sp.STDOUT)
+        PROCESSES.append(proc)
+        for _ in range(180):
+            data = os.pread(log.fileno(), 2000000, 0)
+            if proc.poll() is not None:
+                raise RuntimeError(name + " failed to start")
+            if re.search(rb"Started \w+ServiceApplication in", data):
+                print("Started", name, flush=True)
+                return "http://127.0.0.1:" + re.search(rb"Tomcat started on port (\d+)", data)[1].decode()
+            time.sleep(0.5)
+    raise TimeoutError(name)
+
+
+def call(url, expected, body=None, token=None, key=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if key:
+        headers["Idempotency-Key"] = key
+    try:
+        response = HTTP.open(Request(url, json.dumps(body).encode() if body else None, headers), timeout=20)
+    except HTTPError as error:
+        response = error
+    if isinstance(expected, tuple):
+        assert response.status in expected, (url, expected, response.status)
+        return response.status
+    assert response.status == expected, (url, expected, response.status)
+    if expected == 401:
+        assert token.encode() not in response.read()
+        return None
+    return json.loads(response.read(), parse_float=Decimal)
+
+
+committed = threading.Event()
+resume = threading.Event()
+
+
+class FaultProxy(BaseHTTPRequestHandler):
+    mode = "normal"
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        assert self.path.startswith("/internal/v1/reservations/")
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            body = b""
+            while size := int(self.rfile.readline().strip(), 16):
+                body += self.rfile.read(size)
+                assert self.rfile.read(2) == b"\r\n"
+            self.rfile.readline()
+        else:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+        mode = self.mode if self.path.endswith("/RESERVE") else "normal"
+        if mode == "before":
+            time.sleep(2)
+            return
+        request = Request(accounts + self.path, body, {"Content-Type": "application/json",
+                                                      "Authorization": self.headers["Authorization"]})
+        with HTTP.open(request, timeout=10) as response:
+            data = response.read()
+        if mode == "crash":
+            committed.set()
+            resume.wait(20)
+            return
+        if mode == "after":
+            time.sleep(2)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def orders_url():
+    return start("order", ORDER_RESERVATION_TOKEN=TOKEN, USER_SERVICE_BASE_URL=users,
+                 MARKET_DATA_SERVICE_BASE_URL=market, PLACEMENT_READ_TIMEOUT="1s",
+                 PLACEMENT_RECOVERY_DELAY_MS="500", PLACEMENT_RETRY_SECONDS="60",
+                 ACCOUNT_SERVICE_BASE_URL="http://127.0.0.1:" + str(proxy.server_port)) + "/api/v1/orders"
+
+
+def reconcile(key, state, abandon=False):
+    # Only fixed test keys, on the disposable container. Advance the recovery clock.
+    expiry = ",created_at=now()-interval '1 hour'" if abandon else ""
+    sql(f"update order_placements set retry_at=now(){expiry} where request_key='{key}'")
+    for _ in range(60):
+        if sql(f"select state from order_placements where request_key='{key}'") == state:
+            return
+        time.sleep(0.2)
+    raise AssertionError((key, state))
+
+
+def verify():
+    global accounts, users, market, proxy
+    users = start("user", JWT_SECRET_BASE64=base64.b64encode(secrets.token_bytes(32)).decode())
+    market = start("market-data")
+    accounts = start("account", USER_SERVICE_BASE_URL=users, ORDER_RESERVATION_TOKEN=TOKEN)
+    proxy = ThreadingHTTPServer(("127.0.0.1", 0), FaultProxy)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    orders = orders_url()
+    identity = {"email": "test@example.org", "password": secrets.token_hex(15)}
+    call(users + "/api/v1/users/register", 201, dict(firstName="Test", **identity))
+    jwt = call(users + "/api/v1/auth/login", 200, identity)["accessToken"]
+    account = accounts + "/api/v1/accounts"
+    account_id = call(account, 201, {"accountType": "CASH"}, jwt)["id"]
+    account += "/" + str(account_id)
+    call(account + "/deposit", 201, {"amount": 10000}, jwt, "fund")
+    sql("insert into instruments(symbol,name,instrument_type,status) values ('TEST','Test','STOCK','ACTIVE')")
+    body = dict(accountId=account_id, instrumentId=1, orderSide="BUY", orderType="LIMIT", quantity=5, price=400)
+
+    def check(available, blocked, blocks, releases, accepted):
+        wallet = call(account, 200, token=jwt)
+        assert (wallet["availableBalance"], wallet["blockedBalance"]) == (available, blocked)
+        assert sql("select count(*) from wallet_transactions where transaction_type='ORDER_BLOCK'") == str(blocks)
+        assert sql("select count(*) from wallet_transactions where transaction_type='ORDER_RELEASE'") == str(releases)
+        assert sql("select count(*) from orders") == str(accepted)
+        assert sql("""select count(*) from order_placements p join wallet_reservations r using(reference)
+                      where p.state='ACCEPTED' and r.state='HELD' and p.quantity*p.price=r.amount""") == str(accepted)
+
+    FaultProxy.mode = "before"
+    call(orders, 503, body, jwt, "before")
+    reconcile("before", "RELEASED")
+    check(10000, 0, 0, 0, 0)
+    print("Timeout before delivery fenced", flush=True)
+
+    FaultProxy.mode = "after"
+    call(orders, 503, body, jwt, "after")
+    check(8000, 2000, 1, 0, 0)
+    original = call(orders, 200, body, jwt, "after")
+    assert original["status"] == "PENDING" and original["filledQuantity"] == 0
+    check(8000, 2000, 1, 0, 1)
+    print("Lost response replayed once", flush=True)
+
+    FaultProxy.mode = "crash"
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(call, orders, 503, body, jwt, "crash")
+        assert committed.wait(10)
+        PROCESSES[-1].kill()
+        PROCESSES[-1].wait()
+        resume.set()
+        try:
+            pending.result()
+        except ConnectionError:
+            pass
+    check(6000, 4000, 2, 0, 1)
+    orders = orders_url()
+    reconcile("crash", "ACCEPTED")
+    assert call(orders, 200, body, jwt, "after") == original
+    call(orders, 200, body, jwt, "crash")
+    check(6000, 4000, 2, 0, 2)
+    print("Restart reconciled committed hold", flush=True)
+
+    FaultProxy.mode = "after"
+    call(orders, 503, body, jwt, "abandon")
+    check(4000, 6000, 3, 0, 2)
+    reconcile("abandon", "RELEASED", True)
+    reconcile("crash", "ACCEPTED", True)
+    call(orders, 409, body, jwt, "abandon")
+    check(6000, 4000, 3, 1, 2)
+    print("Abandoned hold released once, accepted holds intact", flush=True)
+
+    reference = sql("select reference from order_placements where request_key='after'")
+    call(accounts + "/internal/v1/reservations/" + reference + "/RELEASE", 401,
+         dict(ownerId=1, accountId=account_id, amount=2000), jwt)
+    FaultProxy.mode = "normal"
+    barrier = threading.Barrier(2)
+
+    def compete(key):
+        barrier.wait(10)
+        return call(orders, (201, 409), dict(body, quantity=10), jwt, key)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(compete, ["first", "second"])) == [201, 409]
+    check(2000, 8000, 4, 1, 3)
+    assert call(orders + "/me?status=PENDING", 200, token=jwt)["totalElements"] == 3
+    print("User release denied, concurrent 4000 orders against 6000 returned 201 and 409", flush=True)
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    container = sp.check_output(["docker", "run", "--rm", "-d", "-e", "POSTGRES_PASSWORD",
+                                 "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data", "postgres:16"],
+                                env=dict(os.environ, POSTGRES_PASSWORD=PASSWORD), text=True).strip()
+    try:
+        port = sp.check_output(["docker", "port", container, "5432/tcp"], text=True).strip()
+        verify()
+    finally:
+        for process in reversed(PROCESSES):
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=30)
+        sp.run(["docker", "stop", container], check=True, stdout=sp.DEVNULL)
