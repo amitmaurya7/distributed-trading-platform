@@ -1,6 +1,7 @@
 package com.dtp.orderservice.service;
 
 import com.dtp.orderservice.client.PlacementClient;
+import com.dtp.orderservice.client.ShareClient;
 import com.dtp.orderservice.client.PlacementClient.Action;
 import com.dtp.orderservice.client.PlacementClient.Result;
 import com.dtp.orderservice.dto.request.PlaceOrderRequest;
@@ -25,8 +26,10 @@ public class OrderService {
     private final PlacementStore store;
     private final PlacementClient client;
     private final OrderRepository orders;
+    private final ShareClient shares;
 
-    public OrderService(PlacementStore store, PlacementClient client, OrderRepository orders) {
+    public OrderService(PlacementStore store, PlacementClient client, OrderRepository orders, ShareClient shares) {
+        this.shares = shares;
         this.store = store;
         this.client = client;
         this.orders = orders;
@@ -34,10 +37,17 @@ public class OrderService {
 
     // Deliberately nontransactional. begin and finish commit separately around the HTTP call.
     public Outcome place(long owner, String key, PlaceOrderRequest request) {
-        request.reserve();
+        if (!request.sell()) {
+            request.reserve();
+        }
         UUID candidate = UUID.randomUUID();
         Placement p = store.find(owner, key).orElseGet(() -> {
-            client.validateStock(request.instrumentId());
+            if (request.sell()) {
+                shares.requireCredential();
+                client.validateInstrument(request.instrumentId());
+            } else {
+                client.validateStock(request.instrumentId());
+            }
             return store.begin(candidate, owner, key, request);
         });
         if (!p.request().equals(request)) {
@@ -49,15 +59,17 @@ public class OrderService {
         }
         return switch (p.state()) {
             case ACCEPTED -> new Outcome(get(owner, p.orderId()), created);
-            case NOT_FOUND -> throw new PlacementException(HttpStatus.NOT_FOUND, "Account not found.");
-            case REJECTED -> throw new PlacementException(HttpStatus.CONFLICT, "Account ineligible or insufficient funds.");
+            case NOT_FOUND -> throw new PlacementException(HttpStatus.NOT_FOUND,
+                    request.sell() ? "Account or holding not found." : "Account not found.");
+            case REJECTED -> throw new PlacementException(HttpStatus.CONFLICT,
+                    request.sell() ? "Account ineligible or insufficient shares." : "Account ineligible or insufficient funds.");
             case RELEASED -> throw new PlacementException(HttpStatus.CONFLICT, "Placement abandoned. Use a new key.");
             default -> throw PlacementException.uncertain();
         };
     }
 
     Placement advance(Placement p, Action action) {
-        Result result = client.send(p, action);
+        Result result = p.request().sell() ? shares.send(p, action) : client.send(p, action);
         if (action == Action.RELEASE) {
             if (result == Result.HELD || result == Result.UNKNOWN) {
                 throw PlacementException.uncertain();

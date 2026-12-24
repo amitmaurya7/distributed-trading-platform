@@ -1,6 +1,7 @@
 package com.dtp.accountservice.exception;
 
 import com.dtp.accountservice.controller.AccountController;
+import com.dtp.accountservice.controller.EligibilityController;
 import com.dtp.accountservice.controller.WalletController;
 import com.dtp.accountservice.controller.ReservationController;
 import org.slf4j.Logger;
@@ -15,7 +16,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-@RestControllerAdvice(assignableTypes = {AccountController.class, WalletController.class, ReservationController.class})
+@RestControllerAdvice(assignableTypes = {AccountController.class, WalletController.class, ReservationController.class, EligibilityController.class})
 public class ApiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);

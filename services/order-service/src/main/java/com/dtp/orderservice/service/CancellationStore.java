@@ -38,14 +38,14 @@ public class CancellationStore {
         }
         Release release = db.query("""
                 select p.reference, o.account_id, o.reserved_amount from orders o
-                join order_placements p on p.order_id=o.id and p.state='ACCEPTED'
+                join order_placements p on p.order_id=o.id and p.state='ACCEPTED' and p.order_side='BUY'
                     and p.owner_id=o.owner_id and p.account_id=o.account_id and p.instrument_id=o.instrument_id
                     and p.quantity=o.quantity and p.price=o.price and p.quantity*p.price=o.reserved_amount
                 where o.id=? and o.status in ('PENDING','CANCELLING') and o.order_side='BUY'
                     and o.order_type='LIMIT' and o.filled_quantity=0
                 """, (rs, n) -> new Release(rs.getObject(1, UUID.class), target.owner(),
                 rs.getLong(2), rs.getBigDecimal(3)), target.id()).stream().findFirst()
-                .orElseThrow(() -> new PlacementException(HttpStatus.CONFLICT, "Order cannot be cancelled."));
+                .orElseThrow(() -> new PlacementException(HttpStatus.CONFLICT, "Only eligible unfilled LIMIT BUY orders can be cancelled."));
         if ("PENDING".equals(status)) {
             db.update("""
                     update orders set status='CANCELLING', version=version+1, updated_at=now(),

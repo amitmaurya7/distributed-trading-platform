@@ -3,6 +3,7 @@ package com.dtp.orderservice;
 import com.dtp.orderservice.client.PlacementClient;
 import com.dtp.orderservice.service.CancellationStore.Release;
 import com.dtp.orderservice.client.ServiceHttp;
+import com.dtp.orderservice.client.ShareClient;
 import com.dtp.orderservice.dto.request.PlaceOrderRequest;
 import com.dtp.orderservice.exception.PlacementException;
 import com.dtp.orderservice.security.IdentityUnavailableException;
@@ -169,5 +170,28 @@ class PlacementClientTest {
             assertThatThrownBy(() -> client.releaseAccepted(release)).isInstanceOfSatisfying(PlacementException.class,
                     e -> assertThat(e.status().value()).isEqualTo(code));
         }
+    }
+
+    @Test
+    void shareReceiptMustMatchReferenceAndInventory() {
+        var shares = new ShareClient(origin, TIMEOUT, TIMEOUT, token, "");
+        assertThatThrownBy(() -> new ShareClient(origin, TIMEOUT, TIMEOUT, token, token))
+                .isInstanceOf(IllegalArgumentException.class);
+        var sell = new Placement(order.reference(), 7, new PlaceOrderRequest(1, 2, "LIMIT", "SELL",
+                BigDecimal.ONE, BigDecimal.TEN), Placement.State.RESERVING, null);
+        String proof = "{\"reference\":\"" + sell.reference() + "\",\"state\":\"HELD\","
+                + "\"command\":{\"ownerId\":7,\"accountId\":1,\"instrumentId\":2,\"quantity\":1}}";
+        response = proof;
+        assertThat(shares.send(sell, RESERVE)).isEqualTo(PlacementClient.Result.HELD);
+        assertThat(auth.equals("Bearer " + token)).isTrue();
+        for (String bad : new String[]{"", "{}", proof.replace("HELD", "INVALID"), proof.replace("\"HELD\"", "null"),
+                proof.replace(":7,", ":6,"), proof.replace(":1}", ":2}")}) {
+            response = bad;
+            assertThatThrownBy(() -> shares.send(sell, RESERVE)).isInstanceOf(PlacementException.class);
+        }
+        status = 503;
+        assertThatThrownBy(() -> shares.send(sell, RESERVE)).isInstanceOf(PlacementException.class);
+        assertThatThrownBy(() -> new ShareClient(origin, TIMEOUT, TIMEOUT, "", "").requireCredential())
+                .isInstanceOf(PlacementException.class);
     }
 }

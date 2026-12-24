@@ -1,0 +1,66 @@
+package com.dtp.portfolioservice.service;
+
+import com.dtp.portfolioservice.repository.HoldingRepository;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.UUID;
+
+@Service
+public class ShareReservations {
+    public enum Action { RESERVE, CHECK, RESOLVE, RELEASE }
+    public enum State { UNKNOWN, NOT_FOUND, REJECTED, HELD, RELEASED }
+    public enum Eligibility { ELIGIBLE, NOT_FOUND, REJECTED }
+    public record Command(@Positive long ownerId, @Positive long accountId, @Positive long instrumentId,
+                          @NotNull @Positive @Digits(integer = 15, fraction = 4) BigDecimal quantity) {}
+    public record Receipt(UUID reference, Command command, State state) {}
+    public static class ReferenceConflict extends RuntimeException {}
+
+    private final JdbcTemplate db;
+    private final HoldingRepository holdings;
+
+    public ShareReservations(JdbcTemplate db, HoldingRepository holdings) {
+        this.db = db;
+        this.holdings = holdings;
+    }
+
+    // Serialize by reference before locking inventory. RESOLVE and RELEASE fence missing requests.
+    @Transactional
+    public Receipt apply(UUID reference, Action action, Command command, Eligibility eligibility) {
+        boolean created = action != Action.CHECK && db.update("""
+                insert into share_reservations(reference,owner_id,account_id,instrument_id,quantity,state)
+                values (?,?,?,?,?,'RELEASED') on conflict(reference) do nothing
+                """, reference, command.ownerId(), command.accountId(), command.instrumentId(), command.quantity()) == 1;
+        State state = db.query("select * from share_reservations where reference=? for update", (rs, row) -> {
+            if (rs.getLong("owner_id") != command.ownerId() || rs.getLong("account_id") != command.accountId()
+                    || rs.getLong("instrument_id") != command.instrumentId()
+                    || rs.getBigDecimal("quantity").compareTo(command.quantity()) != 0) {
+                throw new ReferenceConflict();
+            }
+            return State.valueOf(rs.getString("state"));
+        }, reference).stream().findFirst().orElse(State.UNKNOWN);
+
+        if (created && action == Action.RESERVE) {
+            state = switch (eligibility) {
+                case NOT_FOUND -> State.NOT_FOUND;
+                case REJECTED -> State.REJECTED;
+                case ELIGIBLE -> holdings.findByAccountIdAndInstrumentId(command.accountId(), command.instrumentId())
+                        .map(h -> h.reserve(command.quantity()) ? State.HELD : State.REJECTED)
+                        .orElse(State.NOT_FOUND);
+            };
+        } else if (action == Action.RELEASE && state == State.HELD) {
+            holdings.findByAccountIdAndInstrumentId(command.accountId(), command.instrumentId())
+                    .orElseThrow().release(command.quantity());
+            state = State.RELEASED;
+        } else {
+            return new Receipt(reference, command, state);
+        }
+        db.update("update share_reservations set state=?, updated_at=now() where reference=?", state.name(), reference);
+        return new Receipt(reference, command, state);
+    }
+}

@@ -12,7 +12,7 @@ import java.math.BigDecimal;
 
 public record PlaceOrderRequest(@Positive long accountId, @Positive long instrumentId,
                                 @NotNull @Pattern(regexp = "LIMIT") String orderType,
-                                @NotNull @Pattern(regexp = "BUY") String orderSide,
+                                @NotNull @Pattern(regexp = "BUY|SELL") String orderSide,
                                 @NotNull @Positive @JsonDeserialize(using = Decimal.class) BigDecimal quantity,
                                 @NotNull @Positive @JsonDeserialize(using = Decimal.class) BigDecimal price) {
     static class Decimal extends ValueDeserializer<BigDecimal> {
@@ -23,6 +23,10 @@ public record PlaceOrderRequest(@Positive long accountId, @Positive long instrum
             }
             return new BigDecimal(parser.getString()).setScale(4);
         }
+    }
+
+    public boolean sell() {
+        return "SELL".equals(orderSide);
     }
 
     public BigDecimal reserve() {

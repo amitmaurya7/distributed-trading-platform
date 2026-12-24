@@ -120,3 +120,12 @@ fence cannot prove refund. Ordinary placement compensation keeps its prior fence
 The owned wallet lock protects both balances. Reject insufficient blocked funds or overflow.
 For an amount A, available increases by A, blocked decreases by A and their sum is unchanged.
 Restriction after placement does not prevent returning funds. A conflict requires review.
+
+## Portfolio eligibility
+
+Only Portfolio's independent PORTFOLIO_ACCOUNT_TOKEN grants account:eligibility on
+POST /internal/v1/account-eligibility. Send ownerId and accountId. The read-only response
+echoes both identifiers and returns eligibility ELIGIBLE for an owned ACTIVE CASH account,
+REJECTED for an owned ineligible account and NOT_FOUND for missing or foreign accounts.
+No balances or profile details leave this endpoint. It is a point-in-time check, with no
+wallet lock held while Portfolio reserves inventory. Restrict ingress and use HTTPS.

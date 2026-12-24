@@ -52,6 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ExtendWith(OutputCaptureExtension.class)
 class ReservationIntegrationTest {
     private static final String SECRET = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
+    private static final String LOOKUP = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
     @Autowired ReservationService reservations;
     @Autowired WalletService wallet;
     @Autowired AccountRepository accounts;
@@ -65,6 +66,7 @@ class ReservationIntegrationTest {
 
     @DynamicPropertySource
     static void credential(DynamicPropertyRegistry registry) {
+        registry.add("PORTFOLIO_ACCOUNT_TOKEN", () -> LOOKUP);
         registry.add("ORDER_RESERVATION_TOKEN", () -> SECRET);
     }
 
@@ -276,5 +278,25 @@ class ReservationIntegrationTest {
         }
         balances("1000", "0", 2);
         assertThat(output.getAll()).doesNotContain(SECRET, "valid-user");
+    }
+
+    private ResultActions eligibility(String token, long owner) throws Exception {
+        return mvc.perform(post("/internal/v1/account-eligibility").header("Authorization", "Bearer " + token)
+                .contentType("application/json").content("{\"ownerId\":" + owner + ",\"accountId\":" + id + "}"));
+    }
+
+    @Test
+    void eligibilityIsOwnerScopedAndCannotMutateWallet() throws Exception {
+        eligibility(SECRET, 8).andExpect(status().isForbidden());
+        eligibility("user", 8).andExpect(status().isUnauthorized());
+        invoke(LOOKUP, "RESERVE", 800).andExpect(status().isForbidden());
+        eligibility(LOOKUP, 7).andExpect(jsonPath("$.eligibility").value("NOT_FOUND"));
+        eligibility(LOOKUP, 8).andExpect(jsonPath("$.eligibility").value("ELIGIBLE"))
+                .andExpect(jsonPath("$.availableBalance").doesNotExist());
+        db.update("update accounts set account_type='MARGIN' where id=?", id);
+        eligibility(LOOKUP, 8).andExpect(jsonPath("$.eligibility").value("REJECTED"));
+        db.update("update accounts set status='BLOCKED',account_type='CASH' where id=?", id);
+        eligibility(LOOKUP, 8).andExpect(jsonPath("$.eligibility").value("REJECTED"));
+        balances("1000", "0", 0);
     }
 }

@@ -67,6 +67,30 @@ public class Holding {
     )
     private BigDecimal quantity = BigDecimal.ZERO;
 
+    @Column(name = "blocked_quantity", nullable = false, precision = 19, scale = 4)
+    private BigDecimal blockedQuantity = BigDecimal.ZERO;
+
+    public BigDecimal availableQuantity() {
+        return quantity.subtract(blockedQuantity);
+    }
+
+    public boolean reserve(BigDecimal units) {
+        validatePositive(units, "Reserved quantity");
+        if (units.compareTo(availableQuantity()) > 0) {
+            return false;
+        }
+        blockedQuantity = blockedQuantity.add(units).setScale(MONEY_SCALE);
+        return true;
+    }
+
+    public void release(BigDecimal units) {
+        validatePositive(units, "Released quantity");
+        if (units.compareTo(blockedQuantity) > 0) {
+            throw new IllegalStateException("Inconsistent share hold");
+        }
+        blockedQuantity = blockedQuantity.subtract(units).setScale(MONEY_SCALE);
+    }
+
     @NotNull(message = "Average price is required")
     @PositiveOrZero(message = "Average price cannot be negative")
     @Column(
@@ -158,7 +182,7 @@ public class Holding {
     public void removeQuantity(BigDecimal soldQuantity) {
         validatePositive(soldQuantity, "Sold quantity");
 
-        if (soldQuantity.compareTo(quantity) > 0) {
+        if (soldQuantity.compareTo(availableQuantity()) > 0) {
             throw new IllegalStateException(
                     "Sold quantity cannot exceed available holding quantity"
             );
