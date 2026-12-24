@@ -1,6 +1,7 @@
 package com.dtp.orderservice;
 
 import com.dtp.orderservice.client.PlacementClient;
+import com.dtp.orderservice.client.ShareClient;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.http.HttpStatus;
 import com.dtp.orderservice.exception.PlacementException;
@@ -33,6 +34,7 @@ import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 
@@ -66,6 +68,7 @@ class OrderIntegrationTest {
     @Autowired PlacementStore store;
     @MockitoBean UserIdentityClient identity;
     @MockitoBean PlacementClient client;
+    @MockitoBean ShareClient shares;
     private final String key = UUID.randomUUID().toString();
 
     @BeforeAll
@@ -166,7 +169,7 @@ class OrderIntegrationTest {
 
     @Test
     void rejectsAmbiguityAndUnsupportedOrdersBeforeCallingServices() throws Exception {
-        for (String body : new String[]{BODY.replace("BUY", "SELL"), BODY.replace("LIMIT", "MARKET"),
+        for (String body : new String[]{BODY.replace("BUY", "SHORT"), BODY.replace("LIMIT", "MARKET"),
                 BODY.replace(":1,", ":0,"), BODY.replace(":1,", ":1.2,"), BODY.replace(":2,", ":0,"),
                 BODY.replace(":1,", ":\"1\","), BODY.replace("}", ",\"userId\":7}"),
                 BODY.replace("}", ",\"price\":1}"), BODY.replace("1200.0000", "999999999999999"),
@@ -336,14 +339,18 @@ class OrderIntegrationTest {
         assertThat(db.queryForObject("select cancel_retry_at>now() from orders where id=?", Boolean.class, id)).isTrue();
         db.update("update orders set cancel_retry_at=now() where id=?", id);
         var gate = new CyclicBarrier(3);
+        var workerAtRelease = new CountDownLatch(1);
         doAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager
                     .isActualTransactionActive()).isFalse();
+            workerAtRelease.countDown();
             gate.await(10, SECONDS);
             return null;
         }).when(client).releaseAccepted(any());
         try (var pool = Executors.newFixedThreadPool(3)) {
             var worker = pool.submit(cancellations::recover);
+            // SKIP LOCKED can legitimately skip a row held by a caller. Race all three at release.
+            assertThat(workerAtRelease.await(10, SECONDS)).isTrue();
             var a = pool.submit(() -> cancel(id));
             var b = pool.submit(() -> cancel(id));
             worker.get(15, SECONDS);
@@ -378,5 +385,123 @@ class OrderIntegrationTest {
         db.update("update orders set cancel_retry_at=now() where id=?", id);
         cancellations.recover();
         read("/" + id, USER).andExpect(jsonPath("$.status").value("CANCELLED"));
+    }
+
+    private static final String SELL = BODY.replace("BUY", "SELL");
+
+    private ResultActions sell() throws Exception {
+        return place(USER, key, SELL);
+    }
+
+    @Test
+    void sellReplaysWithoutCashOrCancellation() throws Exception {
+        when(shares.send(any(), eq(RESERVE))).thenReturn(HELD);
+        String result = sell().andExpect(status().isCreated()).andExpect(jsonPath("$.orderSide").value("SELL"))
+                .andExpect(jsonPath("$.reservedAmount").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.filledQuantity").value(0)).andExpect(jsonPath("$.status").value("PENDING"))
+                .andReturn().getResponse().getContentAsString();
+        Placement accepted = current();
+        place(USER, key, SELL.replace(":5,", ":5.0000,")).andExpect(status().isOk()).andExpect(content().string(result));
+        place().andExpect(status().isConflict());
+        place(USER, key, SELL.replace(":5,", ":4,")).andExpect(status().isConflict());
+        read("/" + accepted.orderId(), "other").andExpect(status().isNotFound());
+        read("/" + accepted.orderId(), USER).andExpect(content().string(result));
+        cancel(accepted.orderId()).andExpect(status().isConflict());
+        due();
+        recovery.recover();
+        verify(shares).send(any(), eq(RESERVE));
+        verify(shares, never()).send(any(), eq(RELEASE));
+        verify(client).validateInstrument(2);
+        verifyNoMoreInteractions(client);
+        assertThat(current()).isEqualTo(accepted);
+    }
+
+    @Test
+    void sellValidationAndEligibility() throws Exception {
+        for (String invalid : new String[]{SELL.replace("LIMIT", "MARKET"), SELL.replace(":5,", ":0,"),
+                SELL.replace(":5,", ":-1,"), SELL.replace("1200.0000", "0"), SELL.replace(":5,", ":5.00001,"),
+                SELL.replace("1200.0000", "1000000000000000"), SELL.replace("1200.0000", "1.00001")}) {
+            place(USER, key, invalid).andExpect(status().isBadRequest());
+        }
+        place(null, key, SELL).andExpect(status().isUnauthorized());
+        when(identity.verify("invalid")).thenThrow(new BadCredentialsException("invalid"));
+        place("invalid", key, SELL).andExpect(status().isUnauthorized());
+        verifyNoInteractions(shares);
+        when(shares.send(any(), any())).thenReturn(NOT_FOUND, REJECTED);
+        sell().andExpect(status().isNotFound());
+        sell().andExpect(status().isNotFound());
+        place(USER, key + "2", SELL).andExpect(status().isConflict());
+        verify(shares, times(2)).send(any(), eq(RESERVE));
+    }
+
+    @Test
+    void competingSellRetriesAndRecoveryKeepOneOrder() throws Exception {
+        var barrier = new CyclicBarrier(2);
+        doAnswer(call -> { barrier.await(10, SECONDS); return null; }).when(client).validateInstrument(2);
+        when(shares.send(any(), any())).thenReturn(HELD);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> sell().andReturn().getResponse());
+            var b = pool.submit(() -> sell().andReturn().getResponse());
+            var left = a.get(15, SECONDS);
+            var right = b.get(15, SECONDS);
+            assertThat(java.util.List.of(left.getStatus(), right.getStatus())).containsExactlyInAnyOrder(201, 200);
+            assertThat(left.getContentAsString()).isEqualTo(right.getContentAsString());
+        }
+        verify(shares).send(any(), eq(RESERVE));
+        assertThat(current().state()).isEqualTo(Placement.State.ACCEPTED);
+    }
+
+    @Test
+    void sellRecoveryRacesAndCompensationFencesStaleAcceptance() throws Exception {
+        when(shares.send(any(), eq(RESERVE))).thenThrow(new ResourceAccessException("private"));
+        sell().andExpect(status().isServiceUnavailable());
+        Placement pending = current();
+        when(shares.send(any(), eq(RESOLVE))).thenReturn(UNKNOWN);
+        due();
+        var gate = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Runnable work = () -> {
+                try { gate.await(10, SECONDS); } catch (Exception e) { throw new AssertionError(e); }
+                recovery.recover();
+            };
+            var a = pool.submit(work);
+            var b = pool.submit(work);
+            a.get(15, SECONDS);
+            b.get(15, SECONDS);
+        }
+        verify(shares).send(pending, RESOLVE);
+        db.update("update order_placements set created_at=now()-interval '1 hour' where request_key=?", key);
+        when(shares.send(any(), eq(RELEASE))).thenReturn(UNKNOWN, RELEASED);
+        due();
+        recovery.recover();
+        assertThat(store.finish(pending.reference(), Placement.State.ACCEPTED).state()).isEqualTo(Placement.State.RELEASING);
+        due();
+        recovery.recover();
+        sell().andExpect(status().isConflict());
+        assertThat(current().orderId()).isNull();
+        verify(client, never()).send(any(), any());
+    }
+
+    @Test
+    void failedSellAcceptanceRetriesAgainstSameHold() throws Exception {
+        String request = SELL.replace(":2,", ":889,");
+        when(shares.send(any(), any())).thenReturn(HELD);
+        place(USER, key, request).andExpect(status().isServiceUnavailable());
+        Placement pending = current();
+        db.update("insert into instruments(id,symbol,name,instrument_type,status) values (889,'FIXS','Fix','STOCK','ACTIVE')");
+        due();
+        recovery.recover();
+        verify(shares).send(pending, RESOLVE);
+        place(USER, key, request).andExpect(status().isOk()).andExpect(jsonPath("$.orderSide").value("SELL"));
+    }
+
+    @Test
+    void sharePlacementDoesNotCalculateOrRoundCashNotional() throws Exception {
+        when(shares.send(any(), eq(RESERVE))).thenReturn(HELD);
+        place(USER, key, SELL.replace(":5,", ":0.0001,").replace("1200.0000", "0.0001"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.reservedAmount").doesNotHaveJsonPath());
+        place(USER, key + "-large", SELL.replace("1200.0000", "999999999999999.9999"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.orderSide").value("SELL"));
+        verify(client, never()).send(any(), any());
     }
 }

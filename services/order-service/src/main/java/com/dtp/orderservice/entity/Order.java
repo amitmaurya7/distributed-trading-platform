@@ -117,6 +117,13 @@ public class Order {
     @Column(name = "reserved_amount", precision = 19, scale = 4, updatable = false)
     private BigDecimal reservedAmount;
 
+    public static Order acceptedSell(long ownerId, long accountId, long instrumentId, BigDecimal quantity,
+                                     BigDecimal price) {
+        var order = new Order(accountId, instrumentId, OrderType.LIMIT, OrderSide.SELL, quantity, price);
+        order.ownerId = ownerId;
+        return order;
+    }
+
     public static Order acceptedBuy(long ownerId, long accountId, long instrumentId, BigDecimal quantity,
                                     BigDecimal price, BigDecimal reservedAmount) {
         var order = new Order(accountId, instrumentId, OrderType.LIMIT, OrderSide.BUY, quantity, price);

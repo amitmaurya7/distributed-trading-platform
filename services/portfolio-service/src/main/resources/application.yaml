@@ -7,10 +7,15 @@ spring:
   profiles:
     active: local
 
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
+
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    show-sql: false
     open-in-view: false
     properties:
       hibernate:
@@ -25,4 +30,9 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health
+
+inventory:
+  account-origin: ${ACCOUNT_SERVICE_BASE_URL:http://localhost:8082}
+  connect-timeout: 1s
+  read-timeout: 2s

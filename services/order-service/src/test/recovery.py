@@ -1,4 +1,4 @@
-"""Opt-in four-service recovery test. Run after packaging all four services with Java 21."""
+"""Opt-in five-service recovery test. Run after packaging all five services with Java 21."""
 import base64
 import json
 import os
@@ -18,6 +18,8 @@ from urllib.request import Request, build_opener, ProxyHandler
 SERVICES = Path(__file__).resolve().parents[3]
 HTTP = build_opener(ProxyHandler({}))
 TOKEN = secrets.token_hex(32)
+SHARES = secrets.token_hex(32)
+LOOKUP = secrets.token_hex(32)
 PASSWORD = secrets.token_hex(24)
 PROCESSES = []
 
@@ -81,7 +83,8 @@ class FaultProxy(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        assert self.path.startswith("/internal/v1/reservations/")
+        shares = self.path.startswith("/internal/v1/share-reservations/")
+        assert shares or self.path.startswith("/internal/v1/reservations/")
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             body = b""
             while size := int(self.rfile.readline().strip(), 16):
@@ -95,13 +98,17 @@ class FaultProxy(BaseHTTPRequestHandler):
         if strict:
             assert self.path.endswith("/RELEASE")
             mode = self.cancellation
+        if mode == "crash-before":
+            committed.set()
+            resume.wait(20)
+            return
         if mode == "offline":
             self.send_error(503)
             return
         if mode == "before":
             time.sleep(2)
             return
-        request = Request(accounts + self.path, body, {"Content-Type": "application/json",
+        request = Request((portfolio if shares else accounts) + self.path, body, {"Content-Type": "application/json",
                                                       "Authorization": self.headers["Authorization"]})
         if strict:
             request.add_header("X-Accepted-Order", "true")
@@ -123,6 +130,7 @@ class FaultProxy(BaseHTTPRequestHandler):
 
 def orders_url():
     return start("order", ORDER_RESERVATION_TOKEN=TOKEN, USER_SERVICE_BASE_URL=users,
+                 ORDER_SHARE_TOKEN=SHARES, PORTFOLIO_SERVICE_BASE_URL="http://127.0.0.1:" + str(proxy.server_port),
                  MARKET_DATA_SERVICE_BASE_URL=market, PLACEMENT_READ_TIMEOUT="1s",
                  PLACEMENT_RECOVERY_DELAY_MS="500", PLACEMENT_RETRY_SECONDS="60",
                  ACCOUNT_SERVICE_BASE_URL="http://127.0.0.1:" + str(proxy.server_port)) + "/api/v1/orders"
@@ -140,10 +148,13 @@ def reconcile(key, state, abandon=False):
 
 
 def verify():
-    global accounts, users, market, proxy
+    global accounts, users, market, proxy, portfolio
     users = start("user", JWT_SECRET_BASE64=base64.b64encode(secrets.token_bytes(32)).decode())
     market = start("market-data")
-    accounts = start("account", USER_SERVICE_BASE_URL=users, ORDER_RESERVATION_TOKEN=TOKEN)
+    accounts = start("account", USER_SERVICE_BASE_URL=users, ORDER_RESERVATION_TOKEN=TOKEN,
+                     PORTFOLIO_ACCOUNT_TOKEN=LOOKUP)
+    portfolio = start("portfolio", ACCOUNT_SERVICE_BASE_URL=accounts, PORTFOLIO_ACCOUNT_TOKEN=LOOKUP,
+                      ORDER_SHARE_TOKEN=SHARES)
     proxy = ThreadingHTTPServer(("127.0.0.1", 0), FaultProxy)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     orders = orders_url()
@@ -288,8 +299,114 @@ def verify():
         assert list(pool.map(cancel_concurrently, range(2))) == [dict(remaining, status="CANCELLED")] * 2
     verify_refund(remaining, 10000, 0, 4)
     assert call(orders + "/me?status=CANCELLED", 200, token=jwt)["totalElements"] == 3
+    # Simulated inventory exists only in the disposable database.
+    sell = dict(body, orderSide="SELL", quantity=2)
+    sql("update instruments set instrument_type='ETF'")
+    call(orders, 409, sell, jwt, "not-stock")
+    sql("update instruments set instrument_type='STOCK',status='INACTIVE'")
+    call(orders, 409, sell, jwt, "not-active")
+    sql("update instruments set status='ACTIVE'")
+    call(orders, 404, sell, jwt, "no-inventory")
+    sql(f"insert into holdings(account_id,instrument_id,quantity,average_price) values({account_id},1,10,42)")
+    call(orders, 404, sell, jwt, "no-inventory")
+    sql("update accounts set status='BLOCKED'")
+    call(orders, 409, sell, jwt, "inactive")
+    sql("update accounts set status='ACTIVE'")
+    other = dict(identity, email="other@example.org")
+    call(users + "/api/v1/users/register", 201, dict(firstName="Other", **other))
+    foreign = call(users + "/api/v1/auth/login", 200, other)["accessToken"]
+    call(orders, 404, sell, foreign, "foreign")
+    call(portfolio + "/internal/v1/share-reservations/" + reference + "/RESERVE", 401,
+         dict(ownerId=1, accountId=account_id, instrumentId=1, quantity=1), jwt)
+    cash = call(account, 200, token=jwt)
+    entries = sql("select count(*) from wallet_transactions")
+
+    def inventory(blocked, accepted):
+        assert sql(f"""select count(*) from holdings where quantity=10 and average_price=42
+                       and blocked_quantity={blocked} and account_id={account_id}""") == "1"
+        assert sql(f"select coalesce(sum(quantity),0)={blocked} from share_reservations where state='HELD'") == "t"
+        assert sql("""select count(*) from orders o join order_placements p on o.id=p.order_id
+                      join share_reservations r using(reference) where p.state='ACCEPTED' and p.order_side='SELL'
+                      and o.order_side='SELL' and o.status='PENDING' and o.filled_quantity=0 and o.reserved_amount is null
+                      and r.state='HELD' and r.quantity=o.quantity and r.account_id=o.account_id
+                      and r.instrument_id=o.instrument_id and r.owner_id=o.owner_id""") == str(accepted)
+        assert call(account, 200, token=jwt) == cash
+        assert sql("select count(*) from wallet_transactions") == entries
+
+    # Terminate Order after its placement commit but before delivery to Portfolio.
+    committed.clear()
+    resume.clear()
+    FaultProxy.mode = "crash-before"
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(call, orders, 503, sell, jwt, "sell-unsent")
+        assert committed.wait(10)
+        PROCESSES[-1].kill()
+        PROCESSES[-1].wait()
+        resume.set()
+        try:
+            pending.result()
+        except ConnectionError:
+            pass
+    assert sql("select state from order_placements where request_key='sell-unsent'") == "RESERVING"
+    orders = orders_url()
+    reconcile("sell-unsent", "RELEASED")
+    call(orders, 409, sell, jwt, "sell-unsent")
+    inventory(0, 0)
+    print("Restart fenced unsent SELL without blocking shares", flush=True)
+    for mode in ("offline", "before"):
+        FaultProxy.mode = mode
+        call(orders, 503, sell, jwt, "sell-" + mode)
+        reconcile("sell-" + mode, "RELEASED")
+        inventory(0, 0)
+    FaultProxy.mode = "after"
+    call(orders, 503, sell, jwt, "sell-after")
+    inventory(2, 0)
+    placed = call(orders, 200, sell, jwt, "sell-after")
+    assert placed["orderSide"] == "SELL" and "reservedAmount" not in placed
+    call(cancel_url(placed), 409, token=jwt)
+    call(orders + "/" + str(placed["id"]), 404, token=foreign)
+    call(orders, 409, body, jwt, "sell-after")
+    inventory(2, 1)
+    call(orders, 503, sell, jwt, "sell-abandon")
+    inventory(4, 1)
+    reconcile("sell-abandon", "RELEASED", True)
+    reconcile("sell-after", "ACCEPTED", True)
+    inventory(2, 1)
+    print("SELL ownership, denial, outage, lost response and compensation passed", flush=True)
+
+    committed.clear()
+    resume.clear()
+    FaultProxy.mode = "crash"
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(call, orders, 503, sell, jwt, "sell-crash")
+        assert committed.wait(10)
+        PROCESSES[-1].kill()
+        PROCESSES[-1].wait()
+        resume.set()
+        try:
+            pending.result()
+        except ConnectionError:
+            pass
+    inventory(4, 1)
+    FaultProxy.mode = "normal"
+    orders = orders_url()
+    reconcile("sell-crash", "ACCEPTED")
+    call(orders, 200, sell, jwt, "sell-crash")
+    assert call(orders, 200, sell, jwt, "sell-after") == placed
+    inventory(4, 2)
+    barrier = threading.Barrier(2)
+
+    def compete_sell(key):
+        barrier.wait(10)
+        return call(orders, (201, 409), dict(sell, quantity=4), jwt, key)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(compete_sell, ["sell-a", "sell-b"])) == [201, 409]
+    inventory(8, 3)
+    print("SELL restart and concurrent requests passed, total 10 blocked 8 available 2, cash unchanged", flush=True)
     sql("update users set status='BLOCKED'")
     call(cancel_url(second), 401, token=jwt)
+    call(orders, 401, sell, jwt, "blocked")
     print("Restart completed refund, concurrent cancel restored 10000/0, blocked JWT denied", flush=True)
 
 

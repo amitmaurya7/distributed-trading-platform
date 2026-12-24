@@ -43,6 +43,7 @@ user-service:
   read-timeout: 3s
 
 placement:
+  portfolio-origin: ${PORTFOLIO_SERVICE_BASE_URL:http://localhost:8086}
   account-origin: ${ACCOUNT_SERVICE_BASE_URL:http://localhost:8082}
   market-origin: ${MARKET_DATA_SERVICE_BASE_URL:http://localhost:8083}
   recovery-delay-ms: 10000

@@ -18,7 +18,7 @@ import java.util.UUID;
 public class PlacementStore {
     private static final RowMapper<Placement> ROW = (rs, n) -> new Placement(
             rs.getObject("reference", UUID.class), rs.getLong("owner_id"),
-            new PlaceOrderRequest(rs.getLong("account_id"), rs.getLong("instrument_id"), "LIMIT", "BUY",
+            new PlaceOrderRequest(rs.getLong("account_id"), rs.getLong("instrument_id"), "LIMIT", rs.getString("order_side"),
                     rs.getBigDecimal("quantity"), rs.getBigDecimal("price")),
             State.valueOf(rs.getString("state")), rs.getObject("order_id", Long.class));
 
@@ -45,9 +45,9 @@ public class PlacementStore {
     @Transactional
     public Placement begin(UUID ref, long owner, String key, PlaceOrderRequest request) {
         db.update("""
-                insert into order_placements(reference,owner_id,request_key,account_id,instrument_id,quantity,price,retry_at)
-                values (?,?,?,?,?,?,?, now()+make_interval(secs => ?)) on conflict(owner_id,request_key) do nothing
-                """, ref, owner, key, request.accountId(), request.instrumentId(), request.quantity(), request.price(), retry);
+                insert into order_placements(reference,owner_id,request_key,account_id,instrument_id,quantity,price,order_side,retry_at)
+                values (?,?,?,?,?,?,?,?, now()+make_interval(secs => ?)) on conflict(owner_id,request_key) do nothing
+                """, ref, owner, key, request.accountId(), request.instrumentId(), request.quantity(), request.price(), request.orderSide(), retry);
         return find(owner, key).orElseThrow();
     }
 
@@ -62,7 +62,9 @@ public class PlacementStore {
         Long orderId = null;
         if (decision == State.ACCEPTED) {
             var r = p.request();
-            var order = Order.acceptedBuy(p.owner(), r.accountId(), r.instrumentId(), r.quantity(), r.price(), r.reserve());
+            var order = r.sell()
+                    ? Order.acceptedSell(p.owner(), r.accountId(), r.instrumentId(), r.quantity(), r.price())
+                    : Order.acceptedBuy(p.owner(), r.accountId(), r.instrumentId(), r.quantity(), r.price(), r.reserve());
             orderId = orders.saveAndFlush(order).getId();
         }
         db.update("update order_placements set state=?,order_id=? where reference=?", decision.name(), orderId, ref);

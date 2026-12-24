@@ -37,6 +37,10 @@ public class PlacementClient {
 
     public void validateStock(long id) {
         requireCredential();
+        validateInstrument(id);
+    }
+
+    public void validateInstrument(long id) {
         Stock stock = market.get().uri("/api/v1/instruments/{id}", id).retrieve()
                 .onStatus(s -> s.value() == 404, (req, res) -> {
                     throw new PlacementException(HttpStatus.NOT_FOUND, "Instrument not found.");

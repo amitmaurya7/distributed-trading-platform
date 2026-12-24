@@ -1,10 +1,12 @@
-# Simulated LIMIT BUY placement
+# Simulated LIMIT order placement
 
-Order Service listens on 8084. Apply User Service Flyway V1–V3 first. Then start User (8081),
-Market Data (8083), Account (8082) and Order services. Account and Order keep Flyway disabled
+Order Service listens on 8084. Apply User Service Flyway V1–V5 first. Then start User (8081),
+Market Data (8083), Account (8082), Portfolio (8086) and Order services. Only User runs Flyway.
+The other services keep Flyway disabled
 and validate their mappings. All services currently use one PostgreSQL schema. Use separate roles
 with narrowly scoped privileges. Order writes order_placements and orders. Account writes
-wallet_reservations, accounts and wallet_transactions. No service writes another service's tables.
+wallet_reservations, accounts and wallet_transactions. Portfolio writes holdings and share_reservations.
+No service writes another service's tables.
 
 ## Trust boundaries
 
@@ -22,7 +24,7 @@ Connection and read timeouts default to 1s and 3s. Only User Service receives th
 token, for GET /api/v1/users/me. Its active-user check and the stock status check are point-in-time
 checks before placement. The account owner and ACTIVE CASH status are checked under a wallet lock.
 
-## Public API
+## Public API and LIMIT BUY
 
 Use Authorization with a user bearer token on every route. POST /api/v1/orders requires one
 Idempotency-Key (1–100 ASCII letters, digits, dots, underscores, hyphens or colons).
@@ -33,7 +35,7 @@ Idempotency-Key (1–100 ASCII letters, digits, dots, underscores, hyphens or co
 
 Only active STOCK instruments are eligible. The limit price comes from the request.
 A simulated quote may be missing. Fees and taxes are zero. Both quantity and price allow
-positive plain decimals with at most 15 integer and four fractional digits. Their exact product
+positive plain decimals with at most 15 integer and four fractional digits. For BUY the exact product
 must fit NUMERIC(19,4) without rounding. Fractional simulated shares are allowed within these limits.
 
 201 on first acceptance, 200 when replaying a successful request
@@ -42,7 +44,7 @@ must fit NUMERIC(19,4) without rounding. Fractional simulated shares are allowed
 {"id":501,"accountId":101,"instrumentId":1,"orderType":"LIMIT","orderSide":"BUY","quantity":5.0000,"price":1200.0000,"reservedAmount":6000.0000,"filledQuantity":0.0000,"status":"PENDING"}
 ```
 
-PENDING means funds were reserved. No matching, settlement or execution takes place.
+PENDING on BUY means funds were reserved. No matching, settlement or execution takes place.
 GET /api/v1/orders/{id} returns the owner's order. GET /api/v1/orders/me?page=0&size=20&status=PENDING
 returns content, page, size, totalElements and totalPages, ordered by createdAt then ID descending.
 Status is optional. Page is 0–10000, size 1–100. Only orders with verified owner IDs are exposed.
@@ -57,7 +59,7 @@ placement operation, including account, instrument, normalized price and quantit
 denials and abandoned attempts need a new key for a fresh placement. Retain placement and
 reservation records, including negative decisions, for the complete retry lifetime.
 
-## Recovery protocol
+## BUY recovery protocol
 
 1. Authenticate and validate. For a new key check the instrument by ID. Commit RESERVING
    with a unique UUID using PostgreSQL ON CONFLICT. Only the winning insert sends RESERVE.
@@ -94,14 +96,14 @@ and preserve UUIDs, terminal decisions and ledger history across cutover.
 ## Verification
 
 Run Java 21 Maven clean verify from each service directory with Docker available. After packaging
-all four services, run `python3 src/test/recovery.py` from order-service with Java 21 on PATH.
+all five services, run `python3 src/test/recovery.py` from order-service with Java 21 on PATH.
 The opt-in test uses a disposable PostgreSQL 16 container and temporary local services, injects
 timeouts and process death, then checks balances, ledger counts, acceptance and compensation.
 It requires no development database or stored credentials.
 
 ## Cancelling an unfilled order
 
-Apply User Service Flyway V4, upgrade Account Service, then upgrade all Order Service
+For cancellation, apply at least User Service Flyway V4, upgrade Account Service, then upgrade all Order Service
 readers and workers before enabling cancellations. Older enum readers cannot decode
 CANCELLING. No backfill is required for accepted V3 orders.
 
@@ -154,5 +156,58 @@ the placement, reservation and both ledger entries before retrying the original 
 after repair. A caller retry can also complete a paused cancellation. Never create a new
 reference, mark the order cancelled by hand or edit balances to bypass reconciliation.
 Retain ledger evidence and placement records. Dependency outages can delay completion.
-The four-service recovery script also covers cancellation outages, lost replies, restart
+The five-service recovery script also covers cancellation outages, lost replies, restart
 after refund, concurrent requests, blocked users and total balance conservation.
+
+## LIMIT SELL
+
+Use the same authenticated POST /api/v1/orders and Idempotency-Key as BUY.
+
+```json
+{"accountId":101,"instrumentId":1,"orderType":"LIMIT","orderSide":"SELL","quantity":4,"price":1500.0000}
+```
+
+201 on first acceptance, 200 for an accepted replay. Example response
+
+```json
+{"id":701,"accountId":101,"instrumentId":1,"orderType":"LIMIT","orderSide":"SELL","quantity":4.0000,"price":1500.0000,"filledQuantity":0.0000,"status":"PENDING"}
+```
+
+The normal owner-scoped detail and history routes include sells. No reservedAmount or cash
+movement applies to SELL. Quantity and price must independently fit positive plain NUMERIC(19,4).
+There is no product rounding, short selling, execution or proceeds. SELL cancellation returns
+409. Accepted inventory remains blocked until a future settlement or cancellation workflow.
+
+Order validates the active identity and ACTIVE STOCK, then commits RESERVING. Order delegates
+account verification to Portfolio, which asks Account to verify the authenticated owner and
+ACTIVE CASH eligibility before a new reservation. Eligibility checks are point-in-time. No
+transaction spans HTTP. Only a matching HELD receipt permits atomic PENDING order creation
+and ACCEPTED placement. See [Portfolio](../portfolio-service/README.md) for the ledger protocol.
+Invalid input returns 400, invalid identity 401, missing/foreign resources 404, insufficient
+shares or ineligible resources 409, dependency or confirmation uncertainty 503.
+
+Owner and key share one namespace across BUY and SELL. Normalized parameters including side
+must match or the server returns 409. Always retry uncertainty with the identical key and body.
+CHECK, RESOLVE and RELEASE route by persisted side and original UUID. The existing scheduled
+placement recovery and abandonment deadlines apply to both sides. After a lost reply or restart,
+a committed hold can still be accepted. Otherwise recovery fences a late request or commits
+RELEASING before releasing abandoned inventory. Acceptance and abandonment lock the same row.
+Monitor overdue attempts and keep negative decisions and release fences through all retries.
+
+### Upgrade and future execution
+
+Apply User Service V5 first. Historical placement side defaults to BUY and existing holdings
+start with zero blocked. Validate legacy quantities before rollout. Upgrade Account, then
+Portfolio, then replace all old Order workers before enabling SELL. Old workers assume BUY.
+Configure PORTFOLIO_SERVICE_BASE_URL (default http://localhost:8086), ORDER_SHARE_TOKEN for
+Order and Portfolio, PORTFOLIO_ACCOUNT_TOKEN for Portfolio and Account, and keep the independent
+ORDER_RESERVATION_TOKEN for cash. Services reject duplicate configured credentials at startup. Order uses placement.connect-timeout and placement.read-timeout.
+Rollback after SELL traffic requires draining and reconciling all open attempts and holds.
+Keep V5 and use a forward fix. Never let BUY-only workers process pending SELL placements.
+
+Future matching must claim eligible PENDING orders under lock or version-checked conditional
+updates before consuming anything. Cancellation and execution must exclude each other. Portfolio
+will need an idempotent fill ledger keyed by execution identity and a remaining reserved quantity
+per HELD UUID. Lock the receipt and holding, reject released or exhausted holds, and reduce
+remaining, blocked and total by the same fill quantity. A partial fill must preserve the rest.
+No execution transitions are implemented here.
