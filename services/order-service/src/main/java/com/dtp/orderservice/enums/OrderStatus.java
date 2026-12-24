@@ -4,6 +4,7 @@ public enum OrderStatus {
     PENDING,
     PARTIALLY_FILLED,
     FILLED,
+    CANCELLING,
     CANCELLED,
     REJECTED
 }

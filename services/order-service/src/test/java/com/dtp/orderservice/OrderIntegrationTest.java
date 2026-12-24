@@ -1,6 +1,11 @@
 package com.dtp.orderservice;
 
 import com.dtp.orderservice.client.PlacementClient;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.http.HttpStatus;
+import com.dtp.orderservice.exception.PlacementException;
+import com.dtp.orderservice.service.CancellationService;
+import com.dtp.orderservice.service.CancellationStore.Release;
 import com.dtp.orderservice.security.IdentityUnavailableException;
 import com.dtp.orderservice.security.UserIdentityClient;
 import com.dtp.orderservice.service.Placement;
@@ -57,6 +62,7 @@ class OrderIntegrationTest {
     @Autowired ObjectMapper mapper;
     @Autowired JdbcTemplate db;
     @Autowired PlacementRecovery recovery;
+    @Autowired CancellationService cancellations;
     @Autowired PlacementStore store;
     @MockitoBean UserIdentityClient identity;
     @MockitoBean PlacementClient client;
@@ -248,5 +254,129 @@ class OrderIntegrationTest {
     void internalFailuresAreRedacted() throws Exception {
         doThrow(new IllegalStateException("private")).when(client).validateStock(2);
         place().andExpect(status().isInternalServerError()).andExpect(content().string(not(containsString("private"))));
+    }
+
+    private ResultActions cancel(long id) throws Exception {
+        return mvc.perform(post(BASE + "/" + id + "/cancel").header("Authorization", "Bearer " + USER));
+    }
+
+    private long accepted() throws Exception {
+        place().andExpect(status().isCreated());
+        return current().orderId();
+    }
+
+    @Test
+    void cancelThenReplayBothOperations(CapturedOutput logs) throws Exception {
+        long id = accepted();
+        Placement placement = current();
+        String result = cancel(id).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.reference").doesNotExist())
+                .andExpect(jsonPath("$.reservedAmount").value(6000))
+                .andExpect(jsonPath("$.filledQuantity").value(0))
+                .andExpect(jsonPath("$.quantity").value(5))
+                .andExpect(jsonPath("$.price").value(1200))
+                .andReturn().getResponse().getContentAsString();
+        cancel(id).andExpect(status().isOk()).andExpect(content().string(result));
+        place().andExpect(status().isOk()).andExpect(content().string(result));
+        assertThat(current()).isEqualTo(placement);
+        verify(client).send(any(), eq(RESERVE));
+        verify(client).releaseAccepted(new Release(
+                placement.reference(), 7, 1, placement.request().reserve()));
+        read("/" + id, USER).andExpect(content().string(result));
+        read("/me?status=CANCELLED", USER).andExpect(jsonPath("$.content[*].id",
+                org.hamcrest.Matchers.hasItem((int) id)));
+        assertThat(logs.getAll()).doesNotContain(USER);
+    }
+
+    @Test
+    void cancelSecurityAndInput() throws Exception {
+        long id = accepted();
+        String path = BASE + "/" + id + "/cancel";
+        mvc.perform(post(path)).andExpect(status().isUnauthorized());
+        for (String token : new String[]{"inactive", "invalid"}) {
+            when(identity.verify(token)).thenThrow(new BadCredentialsException("private"));
+            mvc.perform(post(path).header("Authorization", "Bearer " + token)).andExpect(status().isUnauthorized());
+        }
+        mvc.perform(post(path).header("Authorization", "Bearer other")).andExpect(status().isNotFound());
+        mvc.perform(post(path).header("Authorization", "Bearer " + USER).contentType("application/json")
+                .content("{\"ownerId\":7}")).andExpect(status().isBadRequest());
+        cancel(0).andExpect(status().isBadRequest());
+        cancel(999999).andExpect(status().isNotFound());
+        verify(client, never()).releaseAccepted(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"status='FILLED'", "status='PARTIALLY_FILLED'", "status='REJECTED'",
+            "filled_quantity=1", "order_side='SELL'", "order_type='MARKET'", "reserved_amount=5"})
+    void ineligible(String mutation) throws Exception {
+        long id = accepted();
+        db.update("update orders set " + mutation + " where id=?", id);
+        cancel(id).andExpect(status().isConflict());
+        verify(client, never()).releaseAccepted(any());
+        db.update("update orders set status='REJECTED' where id=?", id);
+    }
+
+    private void assertCannotMatch(long id) {
+        assertThat(db.update("""
+                update orders set status='FILLED', filled_quantity=quantity
+                where id=? and status='PENDING' and filled_quantity=0
+                """, id)).isZero();
+    }
+
+    @Test
+    void recoveryAndCallerRaceWithoutHoldingTransaction() throws Exception {
+        long id = accepted();
+        doThrow(new ResourceAccessException("private")).when(client).releaseAccepted(any());
+        cancel(id).andExpect(status().isServiceUnavailable()).andExpect(content().string(not(containsString("private"))));
+        read("/" + id, USER).andExpect(jsonPath("$.status").value("CANCELLING"));
+        assertCannotMatch(id);
+        db.update("update orders set cancel_retry_at=now() where id=?", id);
+        cancellations.recover();
+        assertThat(db.queryForObject("select cancel_retry_at>now() from orders where id=?", Boolean.class, id)).isTrue();
+        db.update("update orders set cancel_retry_at=now() where id=?", id);
+        var gate = new CyclicBarrier(3);
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager
+                    .isActualTransactionActive()).isFalse();
+            gate.await(10, SECONDS);
+            return null;
+        }).when(client).releaseAccepted(any());
+        try (var pool = Executors.newFixedThreadPool(3)) {
+            var worker = pool.submit(cancellations::recover);
+            var a = pool.submit(() -> cancel(id));
+            var b = pool.submit(() -> cancel(id));
+            worker.get(15, SECONDS);
+            a.get(15, SECONDS).andExpect(status().isOk());
+            b.get(15, SECONDS).andExpect(status().isOk());
+        }
+        assertCannotMatch(id);
+        assertThat(db.queryForObject("select version from orders where id=?", Long.class, id)).isEqualTo(2);
+    }
+
+    @Test
+    void terminalConflictStopsAutomaticRetryButKeepsIntent() throws Exception {
+        long id = accepted();
+        doThrow(new PlacementException(HttpStatus.CONFLICT,
+                "private")).doNothing().when(client).releaseAccepted(any());
+        cancel(id).andExpect(status().isServiceUnavailable());
+        assertThat(db.queryForObject("select cancel_retry_at is null from orders where id=?", Boolean.class, id)).isTrue();
+        assertCannotMatch(id);
+        cancel(id).andExpect(status().isOk());
+    }
+
+    @Test
+    void failedFinalCommitRemainsRecoverable() throws Exception {
+        long id = accepted();
+        db.execute("alter table orders add constraint simulate_db_fault check (id<>" + id + " or status<>'CANCELLED')");
+        try {
+            cancel(id).andExpect(status().isServiceUnavailable()).andExpect(content().string(not(containsString("SQL"))));
+            assertCannotMatch(id);
+        } finally {
+            db.execute("alter table orders drop constraint simulate_db_fault");
+        }
+        db.update("update orders set cancel_retry_at=now() where id=?", id);
+        cancellations.recover();
+        read("/" + id, USER).andExpect(jsonPath("$.status").value("CANCELLED"));
     }
 }

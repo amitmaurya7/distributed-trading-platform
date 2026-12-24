@@ -1,6 +1,7 @@
 package com.dtp.orderservice;
 
 import com.dtp.orderservice.client.PlacementClient;
+import com.dtp.orderservice.service.CancellationStore.Release;
 import com.dtp.orderservice.client.ServiceHttp;
 import com.dtp.orderservice.dto.request.PlaceOrderRequest;
 import com.dtp.orderservice.exception.PlacementException;
@@ -150,5 +151,23 @@ class PlacementClientTest {
     void connectionFailureCannotConfirm() {
         server.stop(0);
         assertThatThrownBy(() -> client.send(order, RESERVE)).isInstanceOf(RestClientException.class);
+    }
+
+    @Test
+    void requiresExactReleaseProof() {
+        var release = new Release(order.reference(), 7, 1, BigDecimal.TEN);
+        String proof = "{\"reference\":\"" + order.reference() + "\",\"state\":\"RELEASED\",\"releasedAmount\":10}";
+        for (String invalid : new String[]{"", "{}", proof.replace("RELEASED", "HELD"),
+                proof.replace("10}", "null}"), proof.replace("10}", "11}")}) {
+            response = invalid;
+            assertThatThrownBy(() -> client.releaseAccepted(release)).isInstanceOf(PlacementException.class);
+        }
+        response = proof;
+        client.releaseAccepted(release);
+        for (int code : new int[]{409, 503}) {
+            status = code;
+            assertThatThrownBy(() -> client.releaseAccepted(release)).isInstanceOfSatisfying(PlacementException.class,
+                    e -> assertThat(e.status().value()).isEqualTo(code));
+        }
     }
 }

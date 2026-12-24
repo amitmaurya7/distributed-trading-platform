@@ -98,3 +98,61 @@ all four services, run `python3 src/test/recovery.py` from order-service with Ja
 The opt-in test uses a disposable PostgreSQL 16 container and temporary local services, injects
 timeouts and process death, then checks balances, ledger counts, acceptance and compensation.
 It requires no development database or stored credentials.
+
+## Cancelling an unfilled order
+
+Apply User Service Flyway V4, upgrade Account Service, then upgrade all Order Service
+readers and workers before enabling cancellations. Older enum readers cannot decode
+CANCELLING. No backfill is required for accepted V3 orders.
+
+Send POST /api/v1/orders/{id}/cancel with the user's bearer token and an empty body.
+The order ID is the retry identity. No Idempotency-Key or user-supplied wallet data
+is needed. A 200 response is the persisted order with status CANCELLED, including
+on replay. Both detail and history expose the current status, as does replaying the
+original placement key. Filter history by status=CANCELLING or status=CANCELLED.
+reservedAmount always describes the original hold. Read the wallet for current balances.
+
+- 400 indicates an invalid ID or request body. 401 indicates invalid authentication.
+- 404 hides missing and foreign orders. 409 means the order is ineligible.
+- On 503, timeout or any ambiguous error, retry the same URL. If the initial database
+  transaction never committed, only a caller retry can establish intent.
+
+### State and money
+
+1. Lock the owned order FOR UPDATE. Require PENDING, unfilled LIMIT BUY and matching
+   ACCEPTED placement, checking owner, account, instrument, quantity, price and exact
+   reserved amount. Commit CANCELLING and its retry deadline before any wallet call.
+   CANCELLING is inactive and funds may still be blocked. Never revert to PENDING.
+2. Send the original placement UUID, owner, account and historical amount to RELEASE
+   with X-Accepted-Order: true. Account authenticates the service, checks ledger evidence
+   and returns the released amount. An ordinary placement fence alone cannot confirm
+   cancellation. Neither service holds an Order database lock during the exchange.
+3. Only a matching RELEASED receipt with the exact amount permits CANCELLING to become
+   CANCELLED. This update and the initial claim increment the order version. The placement
+   stays ACCEPTED forever. Retries during CANCELLING may send the same command concurrently.
+   The wallet serializes them by UUID and commits exactly one balance movement. CANCELLED
+   is terminal and replays without a wallet call.
+
+Future matching must acquire the same order lock and recheck status and filled quantity,
+or atomically claim execution with a version-checked UPDATE restricted to eligible status
+and verify one changed row before consuming funds. Never act on a stale read. Matching
+must exclude CANCELLING and CANCELLED. An execution claim must make cancellation ineligible
+before releasing that lock. No matching or partial-fill cancellation is implemented.
+
+### Recovery operations
+
+The existing Spring scheduler runs a separate cancellation pass at placement.recovery-delay-ms.
+Each pass leases up to placement.batch-size rows (maximum 100) with SKIP LOCKED. Retry
+deadlines use the database clock and exponential backoff from placement.retry-seconds,
+capped at one hour. The worker can resume after restart even when the wallet committed
+but the HTTP response or final local commit was lost. Monitor CANCELLING age and retries.
+Transport errors, missing proof, unexpected responses and database outages never imply success.
+
+An authenticated wallet conflict signals inconsistent durable records. Pause automatic
+retries for that order and alert on CANCELLING with cancel_retry_at IS NULL. Investigate
+the placement, reservation and both ledger entries before retrying the original endpoint
+after repair. A caller retry can also complete a paused cancellation. Never create a new
+reference, mark the order cancelled by hand or edit balances to bypass reconciliation.
+Retain ledger evidence and placement records. Dependency outages can delay completion.
+The four-service recovery script also covers cancellation outages, lost replies, restart
+after refund, concurrent requests, blocked users and total balance conservation.

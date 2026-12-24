@@ -24,7 +24,7 @@ public class ApiExceptionHandler {
             MissingRequestHeaderException.class, HandlerMethodValidationException.class,
             MethodArgumentTypeMismatchException.class, ArithmeticException.class})
     ProblemDetail invalid() {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Invalid limit buy order request.");
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Invalid order request.");
     }
 
     @ExceptionHandler(PlacementException.class)
@@ -35,7 +35,8 @@ public class ApiExceptionHandler {
     @ExceptionHandler({RestClientException.class, DataAccessException.class, TransactionException.class})
     ProblemDetail uncertain(Exception ex) {
         log.warn("Order dependency failed ({})", ex.getClass().getName());
-        return business(PlacementException.uncertain());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                "Order operation unconfirmed. Retry the same request.");
     }
 
     @ExceptionHandler(Exception.class)

@@ -1,6 +1,7 @@
 package com.dtp.orderservice.client;
 
 import com.dtp.orderservice.exception.PlacementException;
+import com.dtp.orderservice.service.CancellationStore.Release;
 import com.dtp.orderservice.service.Placement;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -65,6 +66,26 @@ public class PlacementClient {
         try {
             return Result.valueOf(receipt.state());
         } catch (IllegalArgumentException malformed) {
+            throw PlacementException.uncertain();
+        }
+    }
+
+    private record Refund(UUID reference, String state, BigDecimal releasedAmount) {}
+
+    public void releaseAccepted(Release release) {
+        requireCredential();
+        Refund refund = account.post().uri("/internal/v1/reservations/{reference}/RELEASE", release.reference())
+                .headers(h -> h.setBearerAuth(token))
+                .header("X-Accepted-Order", "true")
+                .body(new Command(release.ownerId(), release.accountId(), release.amount()))
+                .retrieve()
+                .onStatus(s -> s.value() == 409, (req, res) -> {
+                    throw new PlacementException(HttpStatus.CONFLICT, "Reservation inconsistency.");
+                })
+                .onStatus(s -> s.value() != 200, (req, res) -> { throw PlacementException.uncertain(); })
+                .body(Refund.class);
+        if (refund == null || !release.reference().equals(refund.reference()) || !"RELEASED".equals(refund.state())
+                || refund.releasedAmount() == null || refund.releasedAmount().compareTo(release.amount()) != 0) {
             throw PlacementException.uncertain();
         }
     }

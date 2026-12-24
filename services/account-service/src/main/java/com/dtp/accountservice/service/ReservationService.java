@@ -62,6 +62,10 @@ public class ReservationService {
         } else if (action == Action.RELEASE && state == State.HELD) {
             Account account = accounts.findForUpdateByIdAndUserId(command.accountId(), command.ownerId())
                     .orElseThrow();
+            if (account.getBlockedBalance().compareTo(command.amount()) < 0
+                    || account.getAvailableBalance().add(command.amount()).setScale(4).precision() > 19) {
+                throw new WalletConflictException("Unsafe release balance.");
+            }
             move(account, reference, command.amount(), TransactionType.ORDER_RELEASE);
             state = State.RELEASED;
         } else {
@@ -69,6 +73,30 @@ public class ReservationService {
         }
         jdbc.update("update wallet_reservations set state=? where reference=?", state.name(), reference);
         return new Receipt(reference, state);
+    }
+
+    public record Refund(UUID reference, State state, BigDecimal releasedAmount) {}
+
+    // A placement compensation fence is also RELEASED, but has no financial effect.
+    @Transactional
+    public Refund releaseAccepted(UUID reference, Command command) {
+        State state = apply(reference, Action.CHECK, command).state();
+        if (state != State.HELD && state != State.RELEASED) {
+            throw new WalletConflictException("No accepted reservation.");
+        }
+        requireEntry(reference, command, TransactionType.ORDER_BLOCK);
+        apply(reference, Action.RELEASE, command);
+        requireEntry(reference, command, TransactionType.ORDER_RELEASE);
+        return new Refund(reference, State.RELEASED, command.amount());
+    }
+
+    private void requireEntry(UUID reference, Command command, TransactionType type) {
+        if (!jdbc.queryForObject("""
+                select exists(select 1 from wallet_transactions where account_id=? and transaction_type=?
+                    and reference_id=? and amount=? and balance_after is not null and status='COMPLETED')
+                """, Boolean.class, command.accountId(), type.name(), reference.toString(), command.amount())) {
+            throw new WalletConflictException("Reservation ledger mismatch.");
+        }
     }
 
     private State reserve(UUID reference, Command command) {
