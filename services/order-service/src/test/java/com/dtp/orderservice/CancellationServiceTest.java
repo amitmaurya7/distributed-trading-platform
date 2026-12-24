@@ -1,6 +1,7 @@
 package com.dtp.orderservice;
 
 import com.dtp.orderservice.client.PlacementClient;
+import com.dtp.orderservice.client.ShareClient;
 import com.dtp.orderservice.dto.response.OrderResponse;
 import com.dtp.orderservice.enums.OrderStatus;
 import com.dtp.orderservice.exception.PlacementException;
@@ -23,8 +24,9 @@ import static org.mockito.Mockito.*;
 class CancellationServiceTest {
     private final CancellationStore store = mock();
     private final PlacementClient client = mock();
+    private final ShareClient shares = mock();
     private final OrderService orders = mock();
-    private final CancellationService service = new CancellationService(store, client, orders);
+    private final CancellationService service = new CancellationService(store, client, shares, orders);
     private final Target target = new Target(1, 7);
     private final Release release = new Release(UUID.randomUUID(), 7, 3, BigDecimal.TEN);
 
@@ -32,7 +34,7 @@ class CancellationServiceTest {
     void databaseUnavailableBeforeIntentCannotRelease() {
         when(store.begin(target)).thenThrow(new DataAccessResourceFailureException("offline"));
         assertThatThrownBy(() -> service.cancel(7, 1)).isInstanceOf(DataAccessResourceFailureException.class);
-        verifyNoInteractions(client, orders);
+        verifyNoInteractions(client, shares, orders);
     }
 
     @Test
@@ -56,6 +58,7 @@ class CancellationServiceTest {
         sequence.verify(store).begin(target);
         sequence.verify(client).releaseAccepted(release);
         sequence.verify(store).finish(target);
+        verifyNoInteractions(shares);
         sequence.verify(orders).get(7, 1);
     }
 }

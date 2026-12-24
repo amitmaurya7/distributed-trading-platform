@@ -3,8 +3,10 @@ package com.dtp.orderservice.client;
 import com.dtp.orderservice.client.PlacementClient.Action;
 import com.dtp.orderservice.client.PlacementClient.Result;
 import com.dtp.orderservice.exception.PlacementException;
+import com.dtp.orderservice.service.CancellationStore.ShareRelease;
 import com.dtp.orderservice.service.Placement;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -56,6 +58,27 @@ public class ShareClient {
             return Result.valueOf(receipt.state());
         } catch (IllegalArgumentException invalid) {
             throw PlacementException.uncertain();
+        }
+    }
+
+    private record Cancellation(long orderId, Command command) {}
+    private record ReleaseProof(UUID reference, Long cancelledOrderId, Command command, String state) {}
+
+    public void releaseAccepted(ShareRelease release) {
+        requireCredential();
+        var expected = new Command(release.ownerId(), release.accountId(), release.instrumentId(), release.quantity());
+        var proof = portfolio.post().uri("/internal/v1/share-reservations/{reference}/CANCEL", release.reference())
+                .headers(h -> h.setBearerAuth(token)).body(new Cancellation(release.orderId(), expected))
+                .retrieve()
+                .onStatus(s -> s.value() == 409, (req, res) -> {
+                    throw new PlacementException(HttpStatus.CONFLICT, "Share reservation inconsistency.");
+                })
+                .onStatus(s -> s.value() != 200, (req, res) -> { throw PlacementException.uncertain(); })
+                .body(ReleaseProof.class);
+        if (proof == null || !release.reference().equals(proof.reference())
+                || !Long.valueOf(release.orderId()).equals(proof.cancelledOrderId())
+                || !expected.equals(proof.command()) || !"RELEASED".equals(proof.state())) {
+            throw new PlacementException(HttpStatus.SERVICE_UNAVAILABLE, "Share release unconfirmed.");
         }
     }
 }

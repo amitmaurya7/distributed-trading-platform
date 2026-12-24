@@ -6,6 +6,7 @@ import com.dtp.portfolioservice.service.ShareReservations.*;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -40,7 +41,12 @@ public class ShareController {
         return inventory.apply(reference, action, command, eligibility);
     }
 
-    @ExceptionHandler(ReferenceConflict.class)
+    @PostMapping("/internal/v1/share-reservations/{reference}/CANCEL")
+    public ReleaseProof cancel(@PathVariable UUID reference, @Valid @RequestBody Cancellation cancellation) {
+        return inventory.cancel(reference, cancellation);
+    }
+
+    @ExceptionHandler({ReferenceConflict.class, DuplicateKeyException.class})
     ProblemDetail conflict() {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Reservation reference mismatch.");
     }
