@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import com.dtp.orderservice.exception.PlacementException;
 import com.dtp.orderservice.service.CancellationService;
 import com.dtp.orderservice.service.CancellationStore.Release;
+import com.dtp.orderservice.service.CancellationStore.ShareRelease;
 import com.dtp.orderservice.security.IdentityUnavailableException;
 import com.dtp.orderservice.security.UserIdentityClient;
 import com.dtp.orderservice.service.Placement;
@@ -286,6 +287,7 @@ class OrderIntegrationTest {
         verify(client).send(any(), eq(RESERVE));
         verify(client).releaseAccepted(new Release(
                 placement.reference(), 7, 1, placement.request().reserve()));
+        verifyNoInteractions(shares);
         read("/" + id, USER).andExpect(content().string(result));
         read("/me?status=CANCELLED", USER).andExpect(jsonPath("$.content[*].id",
                 org.hamcrest.Matchers.hasItem((int) id)));
@@ -394,7 +396,7 @@ class OrderIntegrationTest {
     }
 
     @Test
-    void sellReplaysWithoutCashOrCancellation() throws Exception {
+    void sellCancellationAndPlacementReplayWithoutCash() throws Exception {
         when(shares.send(any(), eq(RESERVE))).thenReturn(HELD);
         String result = sell().andExpect(status().isCreated()).andExpect(jsonPath("$.orderSide").value("SELL"))
                 .andExpect(jsonPath("$.reservedAmount").doesNotHaveJsonPath())
@@ -406,7 +408,18 @@ class OrderIntegrationTest {
         place(USER, key, SELL.replace(":5,", ":4,")).andExpect(status().isConflict());
         read("/" + accepted.orderId(), "other").andExpect(status().isNotFound());
         read("/" + accepted.orderId(), USER).andExpect(content().string(result));
-        cancel(accepted.orderId()).andExpect(status().isConflict());
+        long id = accepted.orderId();
+        mvc.perform(post(BASE + "/" + id + "/cancel").header("Authorization", "Bearer other"))
+                .andExpect(status().isNotFound());
+        String cancelled = result.replace("PENDING", "CANCELLED");
+        cancel(id).andExpect(status().isOk()).andExpect(content().string(cancelled));
+        cancel(id).andExpect(status().isOk()).andExpect(content().string(cancelled));
+        sell().andExpect(status().isOk()).andExpect(content().string(cancelled));
+        read("/" + id, USER).andExpect(content().string(cancelled));
+        read("/me?status=CANCELLED", USER).andExpect(jsonPath("$.content[*].id",
+                org.hamcrest.Matchers.hasItem((int) id)));
+        verify(shares).releaseAccepted(new ShareRelease(accepted.reference(), id, 7, 1, 2,
+                accepted.request().quantity()));
         due();
         recovery.recover();
         verify(shares).send(any(), eq(RESERVE));
@@ -503,5 +516,109 @@ class OrderIntegrationTest {
         place(USER, key + "-large", SELL.replace("1200.0000", "999999999999999.9999"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.orderSide").value("SELL"));
         verify(client, never()).send(any(), any());
+    }
+
+    private long pendingSell() throws Exception {
+        when(shares.send(any(), eq(RESERVE))).thenReturn(HELD);
+        sell().andExpect(status().isCreated());
+        return current().orderId();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"status='FILLED'", "status='PARTIALLY_FILLED'", "status='REJECTED'",
+            "order_type='MARKET'", "filled_quantity=1", "quantity=4", "price=20", "reserved_amount=1"})
+    void invalidSellNeverReleases(String mutation) throws Exception {
+        long id = pendingSell();
+        db.update("update orders set " + mutation + " where id=?", id);
+        cancel(id).andExpect(status().isConflict());
+        verify(shares, never()).releaseAccepted(any());
+        verify(client, never()).releaseAccepted(any());
+        db.update("update orders set status='REJECTED' where id=?", id);
+    }
+
+    @Test
+    void missingPlacementOrLegacyOwnerCannotAuthorize() throws Exception {
+        long id = pendingSell();
+        db.update("delete from order_placements where order_id=?", id);
+        cancel(id).andExpect(status().isConflict());
+        db.update("update orders set owner_id=null where id=?", id);
+        cancel(id).andExpect(status().isNotFound());
+        verify(shares, never()).releaseAccepted(any());
+    }
+
+    @Test
+    void sellConflictPausesAndDoesNotDiscloseReference(CapturedOutput logs) throws Exception {
+        long id = pendingSell();
+        String ref = current().reference().toString();
+        doThrow(new PlacementException(HttpStatus.CONFLICT, ref)).doNothing().when(shares).releaseAccepted(any());
+        cancel(id).andExpect(status().isServiceUnavailable()).andExpect(content().string(not(containsString(ref))));
+        assertThat(db.queryForObject("select status='CANCELLING' and cancel_retry_at is null from orders where id=?",
+                Boolean.class, id)).isTrue();
+        cancellations.recover();
+        verify(shares).releaseAccepted(any());
+        assertCannotMatch(id);
+        cancel(id).andExpect(status().isOk());
+        assertThat(logs.getAll()).doesNotContain(USER, ref);
+    }
+
+    @Test
+    void recoveryRacesCallerAfterSellReleaseTimeout() throws Exception {
+        long id = pendingSell();
+        Placement original = current();
+        var workerReady = new CountDownLatch(1);
+        var gate = new CyclicBarrier(2);
+        doThrow(new ResourceAccessException("offline")).doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(db.queryForObject("select status from orders where id=?", String.class, id)).isEqualTo("CANCELLING");
+            workerReady.countDown();
+            gate.await(10, SECONDS);
+            return null;
+        }).when(shares).releaseAccepted(any());
+        cancel(id).andExpect(status().isServiceUnavailable());
+        assertCannotMatch(id);
+        db.update("update orders set cancel_retry_at=now() where id=?", id);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var worker = pool.submit(cancellations::recover);
+            assertThat(workerReady.await(10, SECONDS)).isTrue();
+            var caller = pool.submit(() -> cancel(id));
+            worker.get(15, SECONDS);
+            caller.get(15, SECONDS).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        }
+        verify(shares, times(3)).releaseAccepted(new ShareRelease(original.reference(), id, 7, 1, 2,
+                original.request().quantity()));
+        assertThat(current()).isEqualTo(original);
+        assertThat(db.queryForObject("select version from orders where id=?", Long.class, id)).isEqualTo(2);
+        assertCannotMatch(id);
+    }
+
+    @Test
+    void sellFinalWriteFailureResumesFromDurableIntent() throws Exception {
+        long id = pendingSell();
+        db.execute("alter table orders add constraint fail_sell_final check (id<>" + id + " or status<>'CANCELLED')");
+        try {
+            cancel(id).andExpect(status().isServiceUnavailable());
+            assertCannotMatch(id);
+        } finally {
+            db.execute("alter table orders drop constraint fail_sell_final");
+        }
+        db.update("update orders set cancel_retry_at=now() where id=?", id);
+        cancellations.recover();
+        sell().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        verify(shares, times(2)).releaseAccepted(any());
+    }
+
+    @Test
+    void changedPlacementAfterIntentRequiresReview() throws Exception {
+        long id = pendingSell();
+        doThrow(new ResourceAccessException("offline")).when(shares).releaseAccepted(any());
+        cancel(id).andExpect(status().isServiceUnavailable());
+        db.update("update order_placements set order_side='BUY' where order_id=?", id);
+        db.update("update orders set cancel_retry_at=now() where id=?", id);
+        cancellations.recover();
+        assertThat(db.queryForObject("select status='CANCELLING' and cancel_retry_at is null from orders where id=?",
+                Boolean.class, id)).isTrue();
+        cancel(id).andExpect(status().isServiceUnavailable());
+        verify(shares).releaseAccepted(any());
+        verify(client, never()).releaseAccepted(any());
     }
 }

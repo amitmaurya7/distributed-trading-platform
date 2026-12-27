@@ -183,4 +183,117 @@ class PortfolioServiceApplicationTests {
         assertThat(db.queryForObject("select quantity=11 and blocked_quantity=6 from holdings", Boolean.class)).isTrue();
         assertThat(db.queryForObject("select count(*) from share_reservations", Integer.class)).isOne();
     }
+
+    private ResultActions cancel(String token, long id) throws Exception {
+        return mvc.perform(post("/internal/v1/share-reservations/" + ref + "/CANCEL")
+                .header("Authorization", "Bearer " + token).contentType("application/json")
+                .content("{\"orderId\":" + id + ",\"command\":{\"ownerId\":7,\"accountId\":1,"
+                        + "\"instrumentId\":2,\"quantity\":6}}"));
+    }
+
+    @Test
+    void onlyServiceCanReleaseAndReplayExactOrder(CapturedOutput logs) throws Exception {
+        inventory.apply(ref, RESERVE, command, ELIGIBLE);
+        cancel("user.jwt.value", 11).andExpect(status().isUnauthorized());
+        cancel("wrong", 11).andExpect(status().isUnauthorized());
+        cancel(TOKEN, 0).andExpect(status().isBadRequest());
+        balance(6);
+        for (int i = 0; i < 2; i++) {
+            cancel(TOKEN, 11).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("RELEASED"))
+                    .andExpect(jsonPath("$.reference").value(ref.toString()))
+                    .andExpect(jsonPath("$.command.quantity").value(6))
+                    .andExpect(jsonPath("$.cancelledOrderId").value(11));
+            balance(0);
+        }
+        cancel(TOKEN, 12).andExpect(status().isConflict());
+        assertThat(inventory.apply(ref, RESERVE, command, ELIGIBLE).state()).isEqualTo(RELEASED);
+        verifyNoInteractions(accounts);
+        assertThat(logs.getAll()).doesNotContain(TOKEN, "user.jwt.value");
+    }
+
+    @Test
+    void absentFenceDenialAndCompensationCannotConfirmCancellation() throws Exception {
+        cancel(TOKEN, 11).andExpect(status().isConflict());
+        assertThat(inventory.apply(ref, CHECK, command, null).state()).isEqualTo(UNKNOWN);
+        inventory.apply(ref, RESOLVE, command, null);
+        cancel(TOKEN, 11).andExpect(status().isConflict());
+        for (Eligibility decision : Eligibility.values()) {
+            UUID key = UUID.randomUUID();
+            inventory.apply(key, RESERVE, command, decision);
+            inventory.apply(key, RELEASE, command, null);
+            assertThatThrownBy(() -> inventory.cancel(key, new Cancellation(11, command)))
+                    .isInstanceOf(ReferenceConflict.class);
+        }
+        balance(0);
+        assertThat(db.queryForObject("select count(cancelled_order_id) from share_reservations", Integer.class)).isZero();
+    }
+
+    @Test
+    void strictIdentityAndAggregateMismatchProtectOtherHolds() throws Exception {
+        inventory.apply(ref, RESERVE, command, ELIGIBLE);
+        BigDecimal six = command.quantity();
+        for (Command wrong : new Command[]{new Command(8,1,2,six), new Command(7,3,2,six),
+                new Command(7,1,3,six), new Command(7,1,2,BigDecimal.ONE)}) {
+            assertThatThrownBy(() -> inventory.cancel(ref, new Cancellation(11, wrong)))
+                    .isInstanceOf(ReferenceConflict.class);
+        }
+        balance(6);
+        db.update("update holdings set blocked_quantity=5");
+        cancel(TOKEN, 11).andExpect(status().isConflict());
+        balance(5);
+        assertThat(inventory.apply(ref, CHECK, command, null).state()).isEqualTo(HELD);
+    }
+
+    @Test
+    void proofAndInventoryRollBackTogether() throws Exception {
+        inventory.apply(ref, RESERVE, command, ELIGIBLE);
+        tx.executeWithoutResult(status -> {
+            inventory.cancel(ref, new Cancellation(11, command));
+            status.setRollbackOnly();
+        });
+        balance(6);
+        assertThat(inventory.apply(ref, CHECK, command, null).state()).isEqualTo(HELD);
+        db.execute("alter table holdings add constraint fail_inventory_write check(blocked_quantity>0)");
+        try {
+            cancel(TOKEN, 11).andExpect(status().isServiceUnavailable());
+            balance(6);
+            assertThat(db.queryForObject("select state='HELD' and cancelled_order_id is null from share_reservations",
+                    Boolean.class)).isTrue();
+        } finally {
+            db.execute("alter table holdings drop constraint fail_inventory_write");
+        }
+        cancel(TOKEN, 11).andExpect(status().isOk());
+        balance(0);
+    }
+
+    @Test
+    void concurrentCancellationDoesNotReleaseReplacementInventory() throws Exception {
+        var other = new Command(7, 1, 2, new BigDecimal("4"));
+        inventory.apply(ref, RESERVE, command, ELIGIBLE);
+        inventory.apply(UUID.randomUUID(), RESERVE, other, ELIGIBLE);
+        var gate = new CyclicBarrier(3);
+        var replacement = UUID.randomUUID();
+        try (var pool = Executors.newFixedThreadPool(3)) {
+            java.util.concurrent.Callable<ReleaseProof> task = () -> {
+                gate.await(5, SECONDS);
+                return inventory.cancel(ref, new Cancellation(11, command));
+            };
+            var first = pool.submit(task);
+            var second = pool.submit(task);
+            var writer = pool.submit(() -> {
+                gate.await(5, SECONDS);
+                return inventory.apply(replacement, RESERVE, command, ELIGIBLE);
+            });
+            assertThat(first.get(10, SECONDS)).isEqualTo(second.get(10, SECONDS));
+            var outcome = writer.get(10, SECONDS).state();
+            assertThat(outcome).isIn(HELD, REJECTED);
+            if (outcome == REJECTED) {
+                inventory.apply(UUID.randomUUID(), RESERVE, command, ELIGIBLE);
+            }
+        }
+        inventory.cancel(ref, new Cancellation(11, command));
+        balance(10);
+        assertThat(db.queryForObject("select count(*) from share_reservations where state='HELD'", Integer.class))
+                .isEqualTo(2);
+    }
 }

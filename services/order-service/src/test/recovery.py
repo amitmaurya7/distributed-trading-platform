@@ -98,6 +98,9 @@ class FaultProxy(BaseHTTPRequestHandler):
         if strict:
             assert self.path.endswith("/RELEASE")
             mode = self.cancellation
+        if shares and self.path.endswith("/CANCEL"):
+            assert self.headers["Authorization"] == "Bearer " + SHARES
+            mode = self.cancellation
         if mode == "crash-before":
             committed.set()
             resume.wait(20)
@@ -363,7 +366,7 @@ def verify():
     inventory(2, 0)
     placed = call(orders, 200, sell, jwt, "sell-after")
     assert placed["orderSide"] == "SELL" and "reservedAmount" not in placed
-    call(cancel_url(placed), 409, token=jwt)
+    call(cancel_url(placed), 404, token=foreign)
     call(orders + "/" + str(placed["id"]), 404, token=foreign)
     call(orders, 409, body, jwt, "sell-after")
     inventory(2, 1)
@@ -391,7 +394,7 @@ def verify():
     FaultProxy.mode = "normal"
     orders = orders_url()
     reconcile("sell-crash", "ACCEPTED")
-    call(orders, 200, sell, jwt, "sell-crash")
+    recovered_sell = call(orders, 200, sell, jwt, "sell-crash")
     assert call(orders, 200, sell, jwt, "sell-after") == placed
     inventory(4, 2)
     barrier = threading.Barrier(2)
@@ -404,7 +407,88 @@ def verify():
         assert sorted(pool.map(compete_sell, ["sell-a", "sell-b"])) == [201, 409]
     inventory(8, 3)
     print("SELL restart and concurrent requests passed, total 10 blocked 8 available 2, cash unchanged", flush=True)
+    remaining_sell, = [o for o in call(orders + "/me?status=PENDING", 200, token=jwt)["content"]
+                       if o["quantity"] == 4]
+    original_ref = sql("select reference from order_placements where request_key='sell-after'")
+    internal = portfolio + "/internal/v1/share-reservations/" + original_ref + "/CANCEL"
+    command = dict(orderId=placed["id"], command=dict(ownerId=1, accountId=account_id, instrumentId=1, quantity=2))
+    for denied in (jwt, TOKEN, LOOKUP):
+        call(internal, 401, command, denied)
+
+    def released(count):
+        assert sql("""select count(*) from share_reservations r join order_placements p using(reference)
+                      join orders o on o.id=p.order_id where p.state='ACCEPTED' and o.order_side='SELL'
+                      and r.cancelled_order_id=o.id and r.state='RELEASED' and o.quantity=r.quantity""") == str(count)
+        assert sql("select count(*) from trades") == "0"
+
+    for mode in ("offline", "before", "after"):
+        FaultProxy.cancellation = mode
+        failure = call(cancel_url(placed), 503, token=jwt)
+        assert original_ref not in str(failure)
+        assert call(orders + "/" + str(placed["id"]), 200, token=jwt)["status"] == "CANCELLING"
+        inventory(6 if mode == "after" else 8, 2)
+        released(1 if mode == "after" else 0)
+    FaultProxy.cancellation = "normal"
+    assert call(cancel_url(placed), 200, token=jwt) == dict(placed, status="CANCELLED")
+    assert call(orders, 200, sell, jwt, "sell-after") == dict(placed, status="CANCELLED")
+    assert sql("select reference from order_placements where request_key='sell-after'") == original_ref
+    print("SELL cancel outage, pre-delivery timeout and lost receipt recovered once", flush=True)
+
+    def crash_cancel(order, mode, proofs):
+        committed.clear()
+        resume.clear()
+        FaultProxy.cancellation = mode
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(call, cancel_url(order), 503, None, jwt)
+            assert committed.wait(10)
+            PROCESSES[-1].kill()
+            PROCESSES[-1].wait()
+            resume.set()
+            try:
+                pending.result()
+            except ConnectionError:
+                pass
+        oid = order["id"]
+        assert sql(f"select status from orders where id={oid}") == "CANCELLING"
+        released(proofs)
+        FaultProxy.cancellation = "normal"
+        sql(f"update orders set cancel_retry_at=now() where id={oid}")
+        restarted = orders_url()
+        for _ in range(60):
+            if sql(f"select status from orders where id={oid}") == "CANCELLED":
+                return restarted
+            time.sleep(0.2)
+        raise AssertionError("SELL cancellation failed to recover")
+
+    orders = crash_cancel(recovered_sell, "crash-before", 1)
+    released(2)
+    inventory(4, 1)
+    orders = crash_cancel(remaining_sell, "crash", 3)
+    released(3)
+    inventory(0, 0)
+    assert call(cancel_url(remaining_sell), 200, token=jwt) == dict(remaining_sell, status="CANCELLED")
+    print("SELL restart before and after release passed, three durable proofs, 10 available", flush=True)
+
+    replacement = call(orders, 201, dict(sell, quantity=10), jwt, "reuse-all")
+    inventory(10, 1)
+    assert call(cancel_url(placed), 200, token=jwt) == dict(placed, status="CANCELLED")
+    inventory(10, 1)
+    barrier = threading.Barrier(2)
+
+    def cancel_sell(_):
+        barrier.wait(10)
+        return call(cancel_url(replacement), 200, token=jwt)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(cancel_sell, range(2))) == [dict(replacement, status="CANCELLED")] * 2
+    inventory(0, 0)
+    released(4)
+    history = call(orders + "/me?status=CANCELLED", 200, token=jwt)
+    assert history["totalElements"] == 7
+    assert sorted(o["orderSide"] for o in history["content"]) == ["BUY"] * 3 + ["SELL"] * 4
+    print("Concurrent SELL cancel and inventory reuse passed, 10 owned, 0 blocked, cash and ledger unchanged", flush=True)
     sql("update users set status='BLOCKED'")
+    call(cancel_url(replacement), 401, token=jwt)
     call(cancel_url(second), 401, token=jwt)
     call(orders, 401, sell, jwt, "blocked")
     print("Restart completed refund, concurrent cancel restored 10000/0, blocked JWT denied", flush=True)

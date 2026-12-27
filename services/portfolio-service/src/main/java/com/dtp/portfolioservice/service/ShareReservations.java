@@ -1,6 +1,7 @@
 package com.dtp.portfolioservice.service;
 
 import com.dtp.portfolioservice.repository.HoldingRepository;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -19,6 +20,8 @@ public class ShareReservations {
     public record Command(@Positive long ownerId, @Positive long accountId, @Positive long instrumentId,
                           @NotNull @Positive @Digits(integer = 15, fraction = 4) BigDecimal quantity) {}
     public record Receipt(UUID reference, Command command, State state) {}
+    public record Cancellation(@Positive long orderId, @Valid @NotNull Command command) {}
+    public record ReleaseProof(UUID reference, long cancelledOrderId, Command command, State state) {}
     public static class ReferenceConflict extends RuntimeException {}
 
     private final JdbcTemplate db;
@@ -62,5 +65,38 @@ public class ShareReservations {
         }
         db.update("update share_reservations set state=?, updated_at=now() where reference=?", state.name(), reference);
         return new Receipt(reference, command, state);
+    }
+
+    // Unlike placement compensation, never insert a fence or treat a generic RELEASED as proof.
+    @Transactional
+    public ReleaseProof cancel(UUID reference, Cancellation cancellation) {
+        Command command = cancellation.command();
+        long orderId = cancellation.orderId();
+        State state = db.query("""
+                select state from share_reservations
+                where reference=? and owner_id=? and account_id=? and instrument_id=? and quantity=?
+                  and (state='HELD' or (state='RELEASED' and cancelled_order_id=?))
+                for update
+                """, (rs, row) -> State.valueOf(rs.getString(1)), reference, command.ownerId(),
+                command.accountId(), command.instrumentId(), command.quantity(), orderId)
+                .stream().findFirst().orElseThrow(ReferenceConflict::new);
+        if (state == State.HELD) {
+            var holding = holdings.findByAccountIdAndInstrumentId(command.accountId(), command.instrumentId())
+                    .orElseThrow(ReferenceConflict::new);
+            // Under the holding lock the committed HELD sum must reconcile with blocked inventory.
+            BigDecimal held = db.queryForObject("""
+                    select sum(quantity) from share_reservations
+                    where account_id=? and instrument_id=? and state='HELD'
+                    """, BigDecimal.class, command.accountId(), command.instrumentId());
+            if (holding.getBlockedQuantity().compareTo(held) != 0) {
+                throw new ReferenceConflict();
+            }
+            holding.release(command.quantity());
+            db.update("""
+                    update share_reservations set state='RELEASED',cancelled_order_id=?,updated_at=now()
+                    where reference=?
+                    """, orderId, reference);
+        }
+        return new ReleaseProof(reference, orderId, command, State.RELEASED);
     }
 }

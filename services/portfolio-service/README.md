@@ -40,3 +40,34 @@ http://localhost:8082. inventory.connect-timeout and inventory.read-timeout defa
 With Docker and Java 21 run sh mvnw clean verify here. Only disposable PostgreSQL tests insert
 simulated holdings directly. No trades are fabricated. The databases are discarded at teardown.
 Until settlement exists ordinary users cannot acquire inventory through the application.
+
+## Accepted SELL cancellation
+
+Apply User Service Flyway V6 before enabling the new Portfolio and Order code.
+POST /internal/v1/share-reservations/{reference}/CANCEL requires the same dedicated
+ORDER_SHARE_TOKEN and shares:reserve authority. Only Order Service should have ingress.
+No user credential or request header can substitute for this service identity.
+
+Example command for an already claimed order
+
+```json
+{"orderId":701,"command":{"ownerId":7,"accountId":101,"instrumentId":1,"quantity":4.0000}}
+```
+
+Lock the existing UUID and verify every command field. For a genuine HELD reservation,
+lock its holding next. Reconcile the aggregate HELD quantity against blocked_quantity
+under this lock using the V5 partial index. Subtract only this reservation's quantity.
+Total ownership and average price stay fixed. Available shares increase by exactly the
+released amount. The transition to RELEASED and unique cancelled_order_id commit in the
+same transaction as the holding update. The response echoes reference, command, state
+and cancelledOrderId only after commit.
+
+Retries for the same order replay proof without touching inventory. Plain RELEASE remains
+placement compensation only. Legacy releases, never-delivered fences and compensated holds
+have no cancellation marker and cannot confirm CANCEL. Missing or mismatched records and
+inventory inconsistencies return 409 for Order to pause and investigate. A transient write
+failure rolls back the entire operation. Retry with identical parameters. Preserve evidence
+after rollback or restart. Monitor lock latency for holdings with many concurrent open orders.
+
+The five-service recovery test in Order Service exercises crashes before delivery and after
+commit, replacement inventory, simultaneous cancellations and unchanged wallet/trade records.

@@ -70,6 +70,10 @@ public class Holding {
     @Column(name = "blocked_quantity", nullable = false, precision = 19, scale = 4)
     private BigDecimal blockedQuantity = BigDecimal.ZERO;
 
+    public BigDecimal getBlockedQuantity() {
+        return blockedQuantity;
+    }
+
     public BigDecimal availableQuantity() {
         return quantity.subtract(blockedQuantity);
     }
