@@ -1,6 +1,6 @@
 # Simulated LIMIT order placement
 
-Order Service listens on 8084. Apply User Service Flyway V1–V9 first. Then start User (8081),
+Order Service listens on 8084. Apply User Service Flyway V1–V10 first. Then start User (8081),
 Market Data (8083), Account (8082), Portfolio (8086) and Order services. Only User runs Flyway.
 The other services keep Flyway disabled
 and validate their mappings. All services currently use one PostgreSQL schema. Use separate roles
@@ -181,7 +181,7 @@ Use the same authenticated POST /api/v1/orders and Idempotency-Key as BUY.
 The normal owner-scoped detail and history routes include sells. No reservedAmount or cash
 movement applies to SELL. Quantity and price must independently fit positive plain NUMERIC(19,4).
 Placement never rounds, shorts or credits proceeds. A PENDING unfilled SELL can be cancelled using the endpoint above. Inventory stays blocked until
-confirmed cancellation or future settlement.
+confirmed cancellation or settlement.
 
 Order validates the active identity and ACTIVE STOCK, then commits RESERVING. Order delegates
 account verification to Portfolio, which asks Account to verify the authenticated owner and
@@ -199,7 +199,7 @@ a committed hold can still be accepted. Otherwise recovery fences a late request
 RELEASING before releasing abandoned inventory. Acceptance and abandonment lock the same row.
 Monitor overdue attempts and keep negative decisions and release fences through all retries.
 
-### Upgrade and future settlement
+### Upgrade and settlement
 
 Apply User Service V5 first. Historical placement side defaults to BUY and existing holdings
 start with zero blocked. Validate legacy quantities before rollout. Upgrade Account, then
@@ -210,11 +210,6 @@ ORDER_RESERVATION_TOKEN for cash. Services reject duplicate configured credentia
 Rollback after SELL traffic requires draining and reconciling all open attempts and holds.
 Keep V5 and use a forward fix. Never let BUY-only workers process pending SELL placements.
 
-Matching claims both PENDING orders under lock. For future settlement, Portfolio
-will need an idempotent fill ledger keyed by execution identity and a remaining reserved quantity
-per HELD UUID. Lock the receipt and holding, reject released or exhausted holds, and reduce
-remaining, blocked and total by the same fill quantity. A partial fill must preserve the rest.
-No settlement transitions are implemented here.
 
 ## Simulated matching
 
@@ -222,3 +217,13 @@ See [Matching Engine](../matching-engine-service/README.md) for rollout, executi
 internal authentication, recovery and the owner-scoped trade API on this service.
 Both MATCHING and MATCHED_PENDING_SETTLEMENT are unavailable for cancellation.
 Placement retries retain the original order ID and show its current status.
+
+## Settlement finalization
+
+After V10, provision SETTLEMENT_TOKEN per [settlement operations](../matching-engine-service/README.md#settlement).
+POST /internal/v1/settlements/{executionId}/FILL locks intent then both orders by ascending
+ID. Verified cash and inventory receipts authorize one atomic transition to FILLED with
+full filledQuantity and one version increment each. An order_fills receipt fences retries.
+During recovery FILLED can briefly coexist with PENDING trade status. Confirmed history
+remains owner scoped. Original placement keys replay the same IDs. Neither matched nor
+filled orders are cancellable. No public settlement API exists.

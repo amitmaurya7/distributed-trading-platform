@@ -21,7 +21,7 @@ import java.util.UUID;
 @Service
 public class ReservationService {
     public enum Action { RESERVE, CHECK, RESOLVE, RELEASE }
-    public enum State { HELD, NOT_FOUND, REJECTED, RELEASED, UNKNOWN }
+    public enum State { HELD, CONSUMED, NOT_FOUND, REJECTED, RELEASED, UNKNOWN }
     public record Command(@Positive long ownerId, @Positive long accountId,
                           @NotNull @Positive @Digits(integer = 15, fraction = 4) BigDecimal amount) {}
     public record Receipt(UUID reference, State state) {}

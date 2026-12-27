@@ -26,15 +26,27 @@ import tools.jackson.databind.ObjectMapper;
 class MatchingSecurity {
     @Bean
     @Order(1)
-    SecurityFilterChain internal(HttpSecurity http, @Value("${MATCHING_TOKEN:}") String token,
+    SecurityFilterChain internal(HttpSecurity http, org.springframework.core.env.Environment env,
+             @Value("${MATCHING_TOKEN:}") String token,
             @Value("${ORDER_RESERVATION_TOKEN:}") String cash, @Value("${ORDER_SHARE_TOKEN:}") String shares,
             @Value("${PORTFOLIO_ACCOUNT_TOKEN:}") String lookup, ObjectMapper mapper,
             @Value("${matching.enabled:false}") boolean enabled) throws Exception {
         if (!token.isEmpty() && (!token.matches("[0-9a-f]{64}") || List.of(cash, shares, lookup).contains(token))) {
             throw new IllegalArgumentException("Expected a distinct matching credential");
         }
+        String settlement = env.getProperty("SETTLEMENT_TOKEN", "");
+        if (!settlement.isEmpty() && (!settlement.matches("[a-f0-9]{64}") ||
+                java.util.stream.Stream.of("ORDER_RESERVATION_TOKEN", "ORDER_SHARE_TOKEN", "MATCHING_TOKEN",
+                        "PORTFOLIO_ACCOUNT_TOKEN", "JWT_SECRET_BASE64").anyMatch(k -> settlement.equals(env.getProperty(k))))) {
+            throw new IllegalArgumentException("Expected a distinct settlement credential");
+        }
         AuthenticationManager manager = authentication -> {
             var supplied = ((BearerTokenAuthenticationToken) authentication).getToken();
+            if (!settlement.isEmpty() && MessageDigest.isEqual(settlement.getBytes(StandardCharsets.UTF_8),
+                    supplied.getBytes(StandardCharsets.UTF_8))) {
+                return new PreAuthenticatedAuthenticationToken("settlement", null,
+                        List.of(new SimpleGrantedAuthority("execution:settle")));
+            }
             if (token.isEmpty() || !MessageDigest.isEqual(token.getBytes(StandardCharsets.UTF_8),
                     supplied.getBytes(StandardCharsets.UTF_8))) {
                 throw new BadCredentialsException("Invalid matching credential");
@@ -49,6 +61,8 @@ class MatchingSecurity {
         return http.securityMatcher("/internal/**").csrf(csrf -> csrf.disable())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(a -> a
+                        .requestMatchers(org.springframework.http.HttpMethod.POST, "/internal/v1/settlements/*/FILL")
+                        .hasAuthority("execution:settle")
                         .requestMatchers("/internal/v1/matching/pairs/**")
                         .hasAuthority(enabled ? "orders:match" : "matching:disabled")
                         .requestMatchers("/internal/v1/matching/**")

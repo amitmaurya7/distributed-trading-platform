@@ -31,6 +31,9 @@ public class Trade {
     @Column(name = "settlement_status", length = 16, insertable = false, updatable = false)
     private String settlementStatus;
 
+    @Column(name = "settled_at", insertable = false, updatable = false)
+    private java.time.Instant settledAt;
+
     /*
      * Orders belong to order-service.
      * Store only their identifiers; do not use cross-service JPA mappings.

@@ -26,3 +26,13 @@ The API is stateless. After signature and claim validation, each bearer request 
 Only GET requests to `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness` are public Actuator checks. Other Actuator paths are denied even to active users (403). Keep tokens and passwords out of logs.
 
 Run `sh mvnw clean verify` with Docker available. Tests generate temporary signing keys and run Flyway against disposable PostgreSQL 16 containers. No application signing key or shared database is required.
+
+## Settlement migration
+
+User Service alone applies V10 after V1–V9. Back up the shared simulated database, stop
+workers and allow time for reservation table rewrites and exclusive DDL locks. Verify
+Flyway success before starting dependent binaries. The generated backing keys preserve
+the V8 claim fences for HELD and proven CONSUMED rows. Old cancellations stay released.
+The replacement V9 trigger permits only proven PENDING to SETTLED with a timestamp.
+Legacy trades receive no fabricated identities. Keep V10 after traffic and fix forward.
+See [settlement operations](../matching-engine-service/README.md#settlement).

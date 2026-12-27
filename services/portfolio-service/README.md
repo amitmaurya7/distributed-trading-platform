@@ -39,7 +39,7 @@ http://localhost:8082. inventory.connect-timeout and inventory.read-timeout defa
 
 With Docker and Java 21 run sh mvnw clean verify here. Only disposable PostgreSQL tests insert
 simulated holdings directly. No trades are fabricated. The databases are discarded at teardown.
-Until settlement exists ordinary users cannot acquire inventory through the application.
+Settled LIMIT BUY executions can now create or increase inventory.
 
 ## Accepted SELL cancellation
 
@@ -71,3 +71,14 @@ after rollback or restart. Monitor lock latency for holdings with many concurren
 
 The five-service recovery test in Order Service exercises crashes before delivery and after
 commit, replacement inventory, simultaneous cancellations and unchanged wallet/trade records.
+
+## Simulated inventory settlement
+
+After V10, provision SETTLEMENT_TOKEN per [settlement operations](../matching-engine-service/README.md#settlement).
+POST /internal/v1/settlements/{executionId}/TRANSFER requires capture proof. The transaction
+locks intent, original SELL reservation, then holdings in ascending account order after
+inserting any missing buyer row on conflict do nothing. It reconciles all HELD quantities
+before reducing seller total and blocked equally. The remaining average stays unchanged
+unless the holding empties. Buyer average equals (prior quantity × prior average + execution
+value) / new quantity rounded HALF_UP to four places. The buyer's existing blocks remain.
+The inventory_transfers receipt commits with both changes. No partial fills are supported.
