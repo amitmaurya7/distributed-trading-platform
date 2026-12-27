@@ -80,6 +80,13 @@ public class Account {
     )
     private BigDecimal blockedBalance = BigDecimal.ZERO;
 
+    @Column(name = "incoming_settlement", precision = 19, scale = 4, insertable = false, updatable = false)
+    private BigDecimal incomingSettlement = BigDecimal.ZERO;
+
+    public BigDecimal getIncomingSettlement() {
+        return incomingSettlement;
+    }
+
     @CreatedDate
     @Column(
             name = "created_at",

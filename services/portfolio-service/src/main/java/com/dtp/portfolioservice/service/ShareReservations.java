@@ -15,7 +15,7 @@ import java.util.UUID;
 @Service
 public class ShareReservations {
     public enum Action { RESERVE, CHECK, RESOLVE, RELEASE }
-    public enum State { UNKNOWN, NOT_FOUND, REJECTED, HELD, RELEASED }
+    public enum State { UNKNOWN, NOT_FOUND, REJECTED, HELD, CONSUMED, RELEASED }
     public enum Eligibility { ELIGIBLE, NOT_FOUND, REJECTED }
     public record Command(@Positive long ownerId, @Positive long accountId, @Positive long instrumentId,
                           @NotNull @Positive @Digits(integer = 15, fraction = 4) BigDecimal quantity) {}

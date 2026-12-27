@@ -21,10 +21,10 @@ public class MatchBook {
     public record Claim(UUID executionId, long buy, long sell, long instrumentId,
                         BigDecimal quantity, BigDecimal price) {}
 
-    private record Terms(Pair pair, UUID cash, UUID shares, long instrument, BigDecimal quantity, BigDecimal price) {}
+    private record Terms(UUID cash, UUID shares, long instrument, BigDecimal quantity, BigDecimal price) {}
 
     // Rank compatible pairs, so an incompatible best bid cannot starve a smaller order.
-    private static final String BEST = """
+    private static final String ELIGIBLE = """
             select b.id bid,s.id ask,b.instrument_id,b.quantity,b.reference cash,s.reference shares,
                    case when (b.created_at,b.id)<(s.created_at,s.id) then b.price else s.price end price
             from eligible_limits b join eligible_limits s on b.instrument_id=s.instrument_id
@@ -36,6 +36,8 @@ public class MatchBook {
                 and h.account_id=s.account_id and h.instrument_id=s.instrument_id and h.quantity=s.quantity
             where b.order_side='BUY' and s.order_side='SELL' and s.reserved_amount is null
                 and ( (b.created_at,b.id)<(s.created_at,s.id) or s.quantity*s.price=trunc(s.quantity*s.price,4) )
+            """;
+    private static final String BEST = ELIGIBLE + """
             order by b.price desc,b.created_at,b.id,s.price,s.created_at,s.id limit 1
             """;
     private static final RowMapper<Claim> CLAIM = (rs, n) -> new Claim(
@@ -62,11 +64,15 @@ public class MatchBook {
             return existing.getFirst();
         }
         // A stale discovery must never jump the queue. Lock the supporting facts as well.
-        var terms = db.query(BEST + " for share of b,s,w,h", (r, n) -> new Terms(
-                new Pair(r.getLong("bid"), r.getLong("ask")), r.getObject("cash", UUID.class),
+        // Rank without locks. A stale caller already holds its own pair and must never
+        // acquire a third order out of sequence while competing for the shared side.
+        String requested = ELIGIBLE + " and b.id=? and s.id=? and (b.id,s.id)=(select bid,ask from ("
+                + BEST + ") ranked) for share of b,s,w,h";
+        var terms = db.query(requested, (r, n) -> new Terms(
+                r.getObject("cash", UUID.class),
                 r.getObject("shares", UUID.class), r.getLong("instrument_id"),
-                r.getBigDecimal("quantity"), r.getBigDecimal("price")))
-                .stream().filter(t -> t.pair().equals(new Pair(buy, sell))).findFirst()
+                r.getBigDecimal("quantity"), r.getBigDecimal("price")), buy, sell)
+                .stream().findFirst()
                 .orElseThrow(MatchBook::conflict);
         var claim = db.queryForObject("""
                 insert into match_claims(execution_id,buy_order_id,sell_order_id,buy_reference,sell_reference,
@@ -118,6 +124,7 @@ public class MatchBook {
     public void confirm(UUID id) {
         var claim = read(id);
         lockOrders(claim.buy(), claim.sell());
+        if (db.queryForObject("select exists(select from settlement_progress where execution_id=?)", Boolean.class, id)) return;
         // The composite FK binds evidence to both orders, instrument, quantity and price.
         var confirmed = db.queryForList("""
                 select c.confirmed_at is not null from match_claims c

@@ -61,6 +61,10 @@ public class WalletService {
         if (result.precision() > 19) {
             throw new WalletConflictException("Available balance limit exceeded.");
         }
+        var incoming = account.getIncomingSettlement();
+        if (incoming.signum() > 0 && result.add(account.getBlockedBalance()).add(incoming).setScale(4).precision() > 19) {
+            throw new WalletConflictException("Balance would prevent settlement.");
+        }
         // Keep room for compensation when a deposit approaches the NUMERIC ceiling.
         if (type == TransactionType.DEPOSIT && result.add(account.getBlockedBalance()).precision() > 19
                 && result.add(transactions.heldForOrders(accountId)).precision() > 19) {

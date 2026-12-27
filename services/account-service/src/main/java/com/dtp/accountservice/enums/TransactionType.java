@@ -7,5 +7,6 @@ public enum TransactionType {
     ORDER_BLOCK,
     ORDER_RELEASE,
     TRADE_DEBIT,
-    TRADE_CREDIT
+    TRADE_CREDIT,
+    TRADE_REFUND
 }

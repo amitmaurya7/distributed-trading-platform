@@ -47,7 +47,7 @@ class MatchingMigrationTest {
                     """);
             var placements = db.queryForList("select * from order_placements order by order_id");
             var orders = db.queryForList("select * from orders order by id");
-            for (String version : new String[]{"7", "8", "9"}) {
+            for (String version : new String[]{"7", "8", "9", "10"}) {
                 migrate(source, version).validate();
                 assertThat(db.queryForList("select * from order_placements order by order_id")).isEqualTo(placements);
                 assertThat(db.queryForList("select * from orders order by id")).isEqualTo(orders);

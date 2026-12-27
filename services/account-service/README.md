@@ -129,3 +129,17 @@ echoes both identifiers and returns eligibility ELIGIBLE for an owned ACTIVE CAS
 REJECTED for an owned ineligible account and NOT_FOUND for missing or foreign accounts.
 No balances or profile details leave this endpoint. It is a point-in-time check, with no
 wallet lock held while Portfolio reserves inventory. Restrict ingress and use HTTPS.
+
+## Simulated cash settlement
+
+After V10, set SETTLEMENT_TOKEN as described in [settlement operations](../matching-engine-service/README.md#settlement).
+POST /internal/v1/settlements/{executionId}/CAPTURE consumes only the original HELD
+BUY with matching ORDER_BLOCK. TRADE_DEBIT records gross blocked cash removed.
+The immutable capture opens two payables in settlement_clearing. incoming_settlement
+reserves numeric headroom on each account and is never spendable.
+POST /internal/v1/settlements/{executionId}/PAYOUT requires inventory proof and commits
+TRADE_CREDIT and any positive TRADE_REFUND together. A zero refund has a payout
+receipt and no zero ledger row. Ledger balance_after always means available cash.
+Reconcile across both wallets including blocked amounts plus outstanding payables.
+Locks follow intent, original reservation for capture, then ascending account ID.
+Neither endpoint accepts amounts or invokes deposit, withdrawal or release.
