@@ -1,6 +1,8 @@
 package com.dtp.orderservice.exception;
 
 import com.dtp.orderservice.controller.OrderController;
+import com.dtp.orderservice.controller.MatchController;
+import com.dtp.orderservice.controller.TradeController;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -16,7 +18,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-@RestControllerAdvice(assignableTypes = OrderController.class)
+@RestControllerAdvice(assignableTypes = {OrderController.class, TradeController.class, MatchController.class})
 public class ApiExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 

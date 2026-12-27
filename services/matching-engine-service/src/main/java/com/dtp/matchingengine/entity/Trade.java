@@ -25,6 +25,12 @@ public class Trade {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "execution_id", insertable = false, updatable = false)
+    private java.util.UUID executionId;
+
+    @Column(name = "settlement_status", length = 16, insertable = false, updatable = false)
+    private String settlementStatus;
+
     /*
      * Orders belong to order-service.
      * Store only their identifiers; do not use cross-service JPA mappings.
@@ -99,11 +105,11 @@ public class Trade {
         this.instrumentId = instrumentId;
         this.quantity = quantity;
         this.price = price;
-        calculateTotalAmount();
+        prepareExecution();
     }
 
     @PrePersist
-    private void beforePersist() {
+    private void prepareExecution() {
         validateOrders();
         calculateTotalAmount();
     }

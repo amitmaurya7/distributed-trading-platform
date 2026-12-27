@@ -1,6 +1,6 @@
 # Simulated LIMIT order placement
 
-Order Service listens on 8084. Apply User Service Flyway V1–V6 first. Then start User (8081),
+Order Service listens on 8084. Apply User Service Flyway V1–V9 first. Then start User (8081),
 Market Data (8083), Account (8082), Portfolio (8086) and Order services. Only User runs Flyway.
 The other services keep Flyway disabled
 and validate their mappings. All services currently use one PostgreSQL schema. Use separate roles
@@ -44,7 +44,7 @@ must fit NUMERIC(19,4) without rounding. Fractional simulated shares are allowed
 {"id":501,"accountId":101,"instrumentId":1,"orderType":"LIMIT","orderSide":"BUY","quantity":5.0000,"price":1200.0000,"reservedAmount":6000.0000,"filledQuantity":0.0000,"status":"PENDING"}
 ```
 
-PENDING on BUY means funds were reserved. No matching, settlement or execution takes place.
+PENDING on BUY means funds were reserved. Matching runs asynchronously after acceptance.
 GET /api/v1/orders/{id} returns the owner's order. GET /api/v1/orders/me?page=0&size=20&status=PENDING
 returns content, page, size, totalElements and totalPages, ordered by createdAt then ID descending.
 Status is optional. Page is 0–10000, size 1–100. Only orders with verified owner IDs are exposed.
@@ -142,11 +142,9 @@ retains its original quantity, price and zero filledQuantity. Example 200 respon
    If the process dies before delivery or after Portfolio commits, the same recovery worker
    resumes the intent. Portfolio replays the durable proof even if shares have been reused.
 
-Future matching must acquire the same order lock and recheck status and filled quantity,
-or atomically claim execution with a version-checked UPDATE restricted to eligible status
-and verify one changed row before consuming funds. Never act on a stale read. Matching
-must exclude CANCELLING and CANCELLED. An execution claim must make cancellation ineligible
-before releasing that lock. No matching or partial-fill cancellation is implemented.
+Matching acquires the same order locks and rechecks status and filled quantity.
+A CANCELLING or CANCELLED order is ineligible. MATCHING and MATCHED_PENDING_SETTLEMENT
+exclude cancellation even though filled quantity remains zero. Partial fills are unsupported.
 
 ### Recovery operations
 
@@ -182,7 +180,7 @@ Use the same authenticated POST /api/v1/orders and Idempotency-Key as BUY.
 
 The normal owner-scoped detail and history routes include sells. No reservedAmount or cash
 movement applies to SELL. Quantity and price must independently fit positive plain NUMERIC(19,4).
-There is no product rounding, short selling, execution or proceeds. An unfilled SELL can be cancelled using the endpoint above. Inventory stays blocked until
+Placement never rounds, shorts or credits proceeds. A PENDING unfilled SELL can be cancelled using the endpoint above. Inventory stays blocked until
 confirmed cancellation or future settlement.
 
 Order validates the active identity and ACTIVE STOCK, then commits RESERVING. Order delegates
@@ -201,7 +199,7 @@ a committed hold can still be accepted. Otherwise recovery fences a late request
 RELEASING before releasing abandoned inventory. Acceptance and abandonment lock the same row.
 Monitor overdue attempts and keep negative decisions and release fences through all retries.
 
-### Upgrade and future execution
+### Upgrade and future settlement
 
 Apply User Service V5 first. Historical placement side defaults to BUY and existing holdings
 start with zero blocked. Validate legacy quantities before rollout. Upgrade Account, then
@@ -212,9 +210,15 @@ ORDER_RESERVATION_TOKEN for cash. Services reject duplicate configured credentia
 Rollback after SELL traffic requires draining and reconciling all open attempts and holds.
 Keep V5 and use a forward fix. Never let BUY-only workers process pending SELL placements.
 
-Future matching must claim eligible PENDING orders under lock or version-checked conditional
-updates before consuming anything. Cancellation and execution must exclude each other. Portfolio
+Matching claims both PENDING orders under lock. For future settlement, Portfolio
 will need an idempotent fill ledger keyed by execution identity and a remaining reserved quantity
 per HELD UUID. Lock the receipt and holding, reject released or exhausted holds, and reduce
 remaining, blocked and total by the same fill quantity. A partial fill must preserve the rest.
-No execution transitions are implemented here.
+No settlement transitions are implemented here.
+
+## Simulated matching
+
+See [Matching Engine](../matching-engine-service/README.md) for rollout, execution priority,
+internal authentication, recovery and the owner-scoped trade API on this service.
+Both MATCHING and MATCHED_PENDING_SETTLEMENT are unavailable for cancellation.
+Placement retries retain the original order ID and show its current status.
