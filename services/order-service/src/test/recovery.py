@@ -109,7 +109,7 @@ class FaultProxy(BaseHTTPRequestHandler):
             self.send_error(503)
             return
         if mode == "before":
-            time.sleep(2)
+            time.sleep(5)  # Exceed the service default three-second read timeout.
             return
         request = Request((portfolio if shares else accounts) + self.path, body, {"Content-Type": "application/json",
                                                       "Authorization": self.headers["Authorization"]})
@@ -122,7 +122,7 @@ class FaultProxy(BaseHTTPRequestHandler):
             resume.wait(20)
             return
         if mode == "after":
-            time.sleep(2)
+            time.sleep(5)  # Exceed the service default three-second read timeout.
             return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -134,7 +134,7 @@ class FaultProxy(BaseHTTPRequestHandler):
 def orders_url():
     return start("order", ORDER_RESERVATION_TOKEN=TOKEN, USER_SERVICE_BASE_URL=users,
                  ORDER_SHARE_TOKEN=SHARES, PORTFOLIO_SERVICE_BASE_URL="http://127.0.0.1:" + str(proxy.server_port),
-                 MARKET_DATA_SERVICE_BASE_URL=market, PLACEMENT_READ_TIMEOUT="1s",
+                 MARKET_DATA_SERVICE_BASE_URL=market,
                  PLACEMENT_RECOVERY_DELAY_MS="500", PLACEMENT_RETRY_SECONDS="60",
                  ACCOUNT_SERVICE_BASE_URL="http://127.0.0.1:" + str(proxy.server_port)) + "/api/v1/orders"
 
@@ -494,7 +494,8 @@ def verify():
     print("Restart completed refund, concurrent cancel restored 10000/0, blocked JWT denied", flush=True)
 
 
-if __name__ == "__main__":
+def isolated(verify):
+    global container, port
     if not __debug__:
         raise RuntimeError("Assertions required")
     container = sp.check_output(["docker", "run", "--rm", "-d", "-e", "POSTGRES_PASSWORD",
@@ -509,3 +510,7 @@ if __name__ == "__main__":
                 process.terminate()
                 process.wait(timeout=30)
         sp.run(["docker", "stop", container], check=True, stdout=sp.DEVNULL)
+
+
+if __name__ == "__main__":
+    isolated(verify)

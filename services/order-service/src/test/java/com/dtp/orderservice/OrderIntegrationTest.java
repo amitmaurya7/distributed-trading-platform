@@ -86,6 +86,12 @@ class OrderIntegrationTest {
         when(client.send(any(), any())).thenReturn(HELD);
     }
 
+    @Test
+    void matchingDisabledWithoutCredential() throws Exception {
+        mvc.perform(get("/internal/v1/matching/next").header("Authorization", "Bearer " + USER))
+                .andExpect(status().isUnauthorized());
+    }
+
     private ResultActions place(String token, String requestKey, String body) throws Exception {
         var request = post(BASE).contentType("application/json").content(body);
         if (token != null) request.header("Authorization", "Bearer " + token);
