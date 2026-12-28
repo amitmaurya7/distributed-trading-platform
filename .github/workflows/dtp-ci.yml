@@ -1,0 +1,76 @@
+name: DTP CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Manual reruns and main pushes cannot cancel an active PR verification.
+concurrency:
+  group: dtp-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('pr-{0}', github.event.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  verify:
+    name: DTP Quality Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check workflow, secrets, migrations and risk
+        id: policy
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y python3-yaml
+          fi
+          /usr/bin/python3 -B scripts/ci/check.py
+          /usr/bin/python3 -B -m unittest discover -s scripts/ci
+
+      - name: Review dependency changes
+        if: github.event_name == 'pull_request' && steps.policy.outputs.dependencies == 'true'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: |
+            services/*-service/pom.xml
+            services/*-service/.mvn/wrapper/maven-wrapper.properties
+
+      - name: Clean verify all six services with PostgreSQL 16
+        timeout-minutes: 30
+        run: bash scripts/ci/verify.sh
+
+      - name: Enforce test counts and JaCoCo floors
+        env:
+          BASE: ${{ steps.policy.outputs.base }}
+        run: python3 -B scripts/ci/report.py "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+      - name: Run four packaged recovery suites
+        if: steps.policy.outputs.risk != 'LOW' && steps.policy.outputs.risk != 'MEDIUM'
+        timeout-minutes: 30
+        run: bash scripts/ci/recover.sh
+
+      - name: Upload sanitized test diagnostics
+        if: failure() && hashFiles('diagnostics/tests.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-diagnostics
+          path: diagnostics/tests.txt
+          retention-days: 3

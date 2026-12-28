@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess as sp
 import tempfile
 import threading
@@ -498,6 +499,8 @@ def isolated(verify):
     global container, port
     if not __debug__:
         raise RuntimeError("Assertions required")
+    # Let cancellation unwind through the same cleanup as a failed assertion.
+    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
     container = sp.check_output(["docker", "run", "--rm", "-d", "-e", "POSTGRES_PASSWORD",
                                  "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data", "postgres:16"],
                                 env=dict(os.environ, POSTGRES_PASSWORD=PASSWORD), text=True).strip()
@@ -505,11 +508,18 @@ def isolated(verify):
         port = sp.check_output(["docker", "port", container, "5432/tcp"], text=True).strip()
         verify()
     finally:
-        for process in reversed(PROCESSES):
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=30)
-        sp.run(["docker", "stop", container], check=True, stdout=sp.DEVNULL)
+        signal.signal(signal.SIGTERM, previous)
+        try:
+            for process in reversed(PROCESSES):
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=30)
+                    except sp.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=10)
+        finally:
+            sp.run(["docker", "stop", container], check=True, stdout=sp.DEVNULL)
 
 
 if __name__ == "__main__":
