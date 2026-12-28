@@ -73,7 +73,7 @@ a PR base and checks overall floors only. SQL, Python and YAML are outside JaCoC
 
 ## Database and recovery
 
-User Service owns Flyway. Checksums lock V1–V12. Add future migrations in new
+User Service owns Flyway. Checksums lock V1–V13. Add future migrations in new
 files. Testcontainers exercises fresh PostgreSQL 16 with Hibernate validation.
 Order MatchingMigrationTest covers historical rows and populated pending V10
 claims. Matching Engine SettlementWorkerTest checks settled data across upgrade.

@@ -252,3 +252,5 @@ Matching and settlement retain their own enable switches and separate credential
 Read the [execution model and verification matrix](PARTIAL_FILLS.md) before rollout.
 
 See [transactional events](../../docs/events.md) for the optional Kafka relay, delivery guarantees and recovery.
+
+See the [trading audit consumer](../../docs/trading-audit.md) for subscriber configuration, failure handling and controlled DLQ replay.
