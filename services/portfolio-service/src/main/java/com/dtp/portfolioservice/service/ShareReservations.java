@@ -72,6 +72,13 @@ public class ShareReservations {
     public ReleaseProof cancel(UUID reference, Cancellation cancellation) {
         Command command = cancellation.command();
         long orderId = cancellation.orderId();
+        if (db.queryForObject("""
+                select exists(select from residual_authority where reference=? and order_id=? and order_side='SELL'
+                    and owner_id=? and account_id=? and instrument_id=? and residual=?)
+                """, Boolean.class, reference, orderId, command.ownerId(), command.accountId(),
+                command.instrumentId(), command.quantity())) {
+            return cancelResidual(reference, orderId, command);
+        }
         State state = db.query("""
                 select state from share_reservations
                 where reference=? and owner_id=? and account_id=? and instrument_id=? and quantity=?
@@ -85,7 +92,7 @@ public class ShareReservations {
                     .orElseThrow(ReferenceConflict::new);
             // Under the holding lock the committed HELD sum must reconcile with blocked inventory.
             BigDecimal held = db.queryForObject("""
-                    select sum(quantity) from share_reservations
+                    select sum(outstanding) from inventory_backing
                     where account_id=? and instrument_id=? and state='HELD'
                     """, BigDecimal.class, command.accountId(), command.instrumentId());
             if (holding.getBlockedQuantity().compareTo(held) != 0) {
@@ -98,5 +105,30 @@ public class ShareReservations {
                     """, orderId, reference);
         }
         return new ReleaseProof(reference, orderId, command, State.RELEASED);
+    }
+
+    private ReleaseProof cancelResidual(UUID ref, long orderId, Command cmd) {
+        db.query("""
+                select reference from share_reservations where reference=? and owner_id=? and account_id=?
+                    and instrument_id=? and state in ('HELD','CONSUMED') for update
+                """, (r,n) -> r.getObject(1), ref, cmd.ownerId(), cmd.accountId(), cmd.instrumentId())
+                .stream().findFirst().orElseThrow(ReferenceConflict::new);
+        if (!db.queryForObject("select exists(select from residual_releases where reference=?)", Boolean.class, ref)) {
+            var holding = holdings.findByAccountIdAndInstrumentId(cmd.accountId(), cmd.instrumentId())
+                    .orElseThrow(ReferenceConflict::new);
+            boolean backed = db.queryForObject("""
+                    select exists(select from inventory_backing where reference=? and state='HELD' and outstanding>=?
+                        and (select sum(outstanding) from inventory_backing
+                             where account_id=? and instrument_id=? and state='HELD')=?)
+                    """, Boolean.class, ref, cmd.quantity(), cmd.accountId(), cmd.instrumentId(), holding.getBlockedQuantity());
+            if (!backed) throw new ReferenceConflict();
+            holding.release(cmd.quantity());
+            db.update("insert into residual_releases(reference,order_id,units) values(?,?,?)", ref, orderId, cmd.quantity());
+            db.update("""
+                    update share_reservations set state='CONSUMED',updated_at=now()
+                    where reference=? and exists(select from inventory_backing where reference=? and outstanding=0)
+                    """, ref, ref);
+        }
+        return new ReleaseProof(ref, orderId, cmd, State.RELEASED);
     }
 }

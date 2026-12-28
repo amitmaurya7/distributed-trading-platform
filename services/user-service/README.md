@@ -36,3 +36,25 @@ the V8 claim fences for HELD and proven CONSUMED rows. Old cancellations stay re
 The replacement V9 trigger permits only proven PENDING to SETTLED with a timestamp.
 Legacy trades receive no fabricated identities. Keep V10 after traffic and fix forward.
 See [settlement operations](../matching-engine-service/README.md#settlement).
+
+## V11 rollout
+
+1. Pause new placements, matching, cancellation and settlement writers. Finish or stop
+   in-flight HTTP calls. Back up PostgreSQL. Reconcile V10 claims, trades, holds, active
+   cancellations and outstanding clearing. Never discard or recreate a pending execution.
+2. Run User Service Flyway through V11 during a maintenance window. Existing V10 claims
+   each identify one full order on either side. Copy that immutable quantity into both
+   claimed counters. Record historical fully cancelled tails. Legacy trades stay unchanged.
+   Claims, receipts, execution UUIDs, delivery leases, original holds and placements survive.
+3. Check order_totals against claimed_quantity and filled_quantity for matched orders,
+   and verify cash_allocation_summary and inventory_backing before resuming. A missing
+   settlement_progress row for a confirmed trade needs investigation.
+4. Replace all Account, Portfolio, Order and Matching Engine instances before allowing
+   traffic. Mixed versions could release or consume entire holds. Verify Hibernate startup
+   and resume old recoveries before enabling MATCHING_PARTIAL_ENABLED=true on Order.
+5. Disable discovery to stop new matches. Do not downgrade writers or undo V11 after
+   partial activity. Keep the database, reconcile outstanding work and fix forward.
+
+The migration needs DDL locks. Shared PostgreSQL lets the services read proof views
+within local transactions. Independent databases would require durable messaging and
+a separate allocation protocol. Restrict application roles to service-owned writes.

@@ -74,11 +74,22 @@ commit, replacement inventory, simultaneous cancellations and unchanged wallet/t
 
 ## Simulated inventory settlement
 
-After V10, provision SETTLEMENT_TOKEN per [settlement operations](../matching-engine-service/README.md#settlement).
+After V11, provision SETTLEMENT_TOKEN per [settlement operations](../matching-engine-service/README.md#settlement).
 POST /internal/v1/settlements/{executionId}/TRANSFER requires capture proof. The transaction
 locks intent, original SELL reservation, then holdings in ascending account order after
 inserting any missing buyer row on conflict do nothing. It reconciles all HELD quantities
 before reducing seller total and blocked equally. The remaining average stays unchanged
 unless the holding empties. Buyer average equals (prior quantity × prior average + execution
 value) / new quantity rounded HALF_UP to four places. The buyer's existing blocks remain.
-The inventory_transfers receipt commits with both changes. No partial fills are supported.
+The inventory_transfers receipt commits with both changes.
+
+## V11 partial inventory
+
+Follow the [V11 rollout](../user-service/README.md#v11-rollout). Each transfer consumes
+only its execution quantity. Lock the original share reservation before holdings and
+reconcile blocked_quantity against the sum of inventory_backing.outstanding for HELD
+rows by account and instrument. Original quantity equals transferred quantity plus
+committed untransferred quantity plus the open tail plus any released tail. Transfers
+reduce seller total and blocked together. Residual cancellation reduces only blocked.
+The original reference and accepted snapshot stay fixed. A unique residual_releases row
+fences repeated cancellations. CONSUMED means no units remain blocked on this matched hold.

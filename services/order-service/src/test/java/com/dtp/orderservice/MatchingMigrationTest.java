@@ -46,17 +46,46 @@ class MatchingMigrationTest {
                         select reference,2,2,1,4,'HELD' from order_placements where order_id=2;
                     """);
             var placements = db.queryForList("select * from order_placements order by order_id");
-            var orders = db.queryForList("select * from orders order by id");
-            for (String version : new String[]{"7", "8", "9", "10"}) {
+            String snapshot = "select to_jsonb(o)-'claimed_quantity'-'cancelled_quantity' from orders o order by id";
+            var orders = db.queryForList(snapshot);
+            for (String version : new String[]{"7", "8", "9", "10", "11"}) {
                 migrate(source, version).validate();
                 assertThat(db.queryForList("select * from order_placements order by order_id")).isEqualTo(placements);
-                assertThat(db.queryForList("select * from orders order by id")).isEqualTo(orders);
+                assertThat(db.queryForList(snapshot)).isEqualTo(orders);
                 assertThat(db.queryForObject("select count(*) from eligible_limits", Integer.class)).isEqualTo(2);
                 assertThat(db.queryForObject("select amount from held_cash", Integer.class)).isEqualTo(40);
                 assertThat(db.queryForObject("select quantity from held_inventory", Integer.class)).isEqualTo(4);
                 assertThat(db.queryForObject("select total_amount from trades where execution_id is null", Integer.class))
                         .isEqualTo(8);
             }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+    void populatedPendingUpgrade(boolean confirmed) throws Exception {
+        try (var postgres = new PostgreSQLContainer("postgres:16")) {
+            postgres.start();
+            var source = new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+            var db = new JdbcTemplate(source);
+            migrate(source,"10");
+            db.execute(java.nio.file.Files.readString(java.nio.file.Path.of("src/test/settlement.sql")));
+            if (confirmed) {
+                db.execute("insert into settlements(execution_id) select execution_id from trades");
+            } else {
+                db.execute("update match_claims set confirmed_at=null,retry_at=now()");
+                db.execute("update orders set status='MATCHING' where id in (1,2)");
+            }
+            var claims = db.queryForList("select * from match_claims");
+            var trades = db.queryForList("select * from trades");
+            migrate(source,"11").validate();
+            assertThat(db.queryForList("select * from match_claims")).isEqualTo(claims);
+            assertThat(db.queryForList("select * from trades")).isEqualTo(trades);
+            assertThat(db.queryForObject("select count(*) from orders where claimed_quantity=4",Integer.class)).isEqualTo(2);
+            assertThat(db.queryForObject("select count(*) from eligible_limits",Integer.class)).isZero();
+            assertThat(db.queryForObject("select pending_capture from cash_allocation_summary",Integer.class)).isEqualTo(400);
+            assertThat(db.queryForObject("select count(*) from settlement_progress where next_step='CAPTURE'",Integer.class))
+                    .isEqualTo(confirmed ? 1 : 0);
         }
     }
 }

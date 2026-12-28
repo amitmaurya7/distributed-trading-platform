@@ -25,17 +25,20 @@ public class MatchBook {
 
     // Rank compatible pairs, so an incompatible best bid cannot starve a smaller order.
     private static final String ELIGIBLE = """
-            select b.id bid,s.id ask,b.instrument_id,b.quantity,b.reference cash,s.reference shares,
+            select b.id bid,s.id ask,b.instrument_id,least(b.remaining,s.remaining) quantity,b.reference cash,s.reference shares,
                    case when (b.created_at,b.id)<(s.created_at,s.id) then b.price else s.price end price
             from eligible_limits b join eligible_limits s on b.instrument_id=s.instrument_id
-                and b.quantity=s.quantity and b.price>=s.price
+                and b.price>=s.price
                 and b.owner_id<>s.owner_id and b.account_id<>s.account_id
             join held_cash w on w.reference=b.reference and w.owner_id=b.owner_id
                 and w.account_id=b.account_id and w.amount=b.reserved_amount and w.amount=b.quantity*b.price
             join held_inventory h on h.reference=s.reference and h.owner_id=s.owner_id
                 and h.account_id=s.account_id and h.instrument_id=s.instrument_id and h.quantity=s.quantity
             where b.order_side='BUY' and s.order_side='SELL' and s.reserved_amount is null
-                and ( (b.created_at,b.id)<(s.created_at,s.id) or s.quantity*s.price=trunc(s.quantity*s.price,4) )
+                and (? or b.remaining=s.remaining)
+                and b.price*least(b.remaining,s.remaining)=trunc(b.price*least(b.remaining,s.remaining),4)
+                and ((b.created_at,b.id)<(s.created_at,s.id)
+                    or s.price*least(b.remaining,s.remaining)=trunc(s.price*least(b.remaining,s.remaining),4))
             """;
     private static final String BEST = ELIGIBLE + """
             order by b.price desc,b.created_at,b.id,s.price,s.created_at,s.id limit 1
@@ -45,12 +48,15 @@ public class MatchBook {
             rs.getLong("instrument_id"), rs.getBigDecimal("quantity"), rs.getBigDecimal("price"));
     private final JdbcTemplate db;
 
-    public MatchBook(JdbcTemplate db) {
+    private final boolean partial;
+
+    public MatchBook(JdbcTemplate db, @org.springframework.beans.factory.annotation.Value("${matching.partial-enabled:false}") boolean partial) {
+        this.partial = partial;
         this.db = db;
     }
 
     public Optional<Pair> next() {
-        var candidate = db.query(BEST, (rs, n) -> new Pair(rs.getLong("bid"), rs.getLong("ask"))).stream().findFirst();
+        var candidate = db.query(BEST, (rs, n) -> new Pair(rs.getLong("bid"), rs.getLong("ask")), partial).stream().findFirst();
         candidate.ifPresent(pair -> log.debug("event=candidate buy={} sell={}", pair.buy(), pair.sell()));
         return candidate;
     }
@@ -63,7 +69,12 @@ public class MatchBook {
         if (!existing.isEmpty()) {
             return existing.getFirst();
         }
-        // A stale discovery must never jump the queue. Lock the supporting facts as well.
+        // Take the reservation lock before the account share lock inside eligible_limits.
+        // Otherwise a capture of an earlier allocation can hold cash while waiting for the account.
+        db.queryForList("""
+                select w.reference from held_cash w join order_placements p using(reference)
+                where p.order_id=? for share of w
+                """, UUID.class, buy);
         // Rank without locks. A stale caller already holds its own pair and must never
         // acquire a third order out of sequence while competing for the shared side.
         String requested = ELIGIBLE + " and b.id=? and s.id=? and (b.id,s.id)=(select bid,ask from ("
@@ -71,7 +82,7 @@ public class MatchBook {
         var terms = db.query(requested, (r, n) -> new Terms(
                 r.getObject("cash", UUID.class),
                 r.getObject("shares", UUID.class), r.getLong("instrument_id"),
-                r.getBigDecimal("quantity"), r.getBigDecimal("price")), buy, sell)
+                r.getBigDecimal("quantity"), r.getBigDecimal("price")), partial, buy, sell, partial)
                 .stream().findFirst()
                 .orElseThrow(MatchBook::conflict);
         var claim = db.queryForObject("""
@@ -80,7 +91,10 @@ public class MatchBook {
                 values(gen_random_uuid(),?,?,?,?,?,?,?,now()+interval '10 seconds') returning *
                 """, CLAIM, buy, sell, terms.cash(), terms.shares(), terms.instrument(),
                 terms.quantity(), terms.price());
-        transition(claim, "PENDING", "MATCHING");
+        if (db.update("""
+                update orders set status='MATCHING',version=version+1,updated_at=now()
+                where id in (?,?) and status in ('PENDING','PARTIALLY_FILLED','MATCHED_PENDING_SETTLEMENT')
+                """, buy, sell) != 2) throw conflict();
         log.info("event=pair_claimed buy={} sell={}", buy, sell);
         return claim;
     }
@@ -88,13 +102,6 @@ public class MatchBook {
     private void lockOrders(long buy, long sell) {
         if (db.queryForList("select id from orders where id in (?,?) order by id for update",
                 Long.class, buy, sell).size() != 2) throw conflict();
-    }
-
-    private void transition(Claim claim, String from, String to) {
-        if (db.update("""
-                update orders set status=?,version=version+1,updated_at=now()
-                where id in (?,?) and status=? and filled_quantity=0
-                """, to, claim.buy(), claim.sell(), from) != 2) throw conflict();
     }
 
     public Claim read(UUID id) {
@@ -135,12 +142,12 @@ public class MatchBook {
                 join order_placements ps on ps.reference=c.sell_reference and ps.order_id=s.id
                 join held_cash w on w.reference=pb.reference and w.amount=b.reserved_amount
                     and w.owner_id=b.owner_id and w.account_id=b.account_id
-                join held_inventory h on h.reference=ps.reference and h.quantity=c.quantity
+                join held_inventory h on h.reference=ps.reference and h.quantity=s.quantity
                     and h.owner_id=s.owner_id and h.account_id=s.account_id and h.instrument_id=c.instrument_id
                 where c.execution_id=? and e.total_amount=c.quantity*c.price
                     and b.owner_id<>s.owner_id and b.account_id<>s.account_id
                     and b.order_type='LIMIT' and s.order_type='LIMIT' and s.reserved_amount is null
-                    and b.quantity=c.quantity and s.quantity=c.quantity and b.price*c.quantity=w.amount
+                    and b.claimed_quantity>=c.quantity and s.claimed_quantity>=c.quantity and b.price*b.quantity=w.amount
                     and b.instrument_id=c.instrument_id and s.instrument_id=c.instrument_id
                     and (pb.owner_id,pb.account_id,pb.instrument_id,pb.quantity,pb.price,pb.order_side)
                         =(b.owner_id,b.account_id,b.instrument_id,b.quantity,b.price,b.order_side)
@@ -155,7 +162,11 @@ public class MatchBook {
             throw conflict();
         }
         if (!confirmed.getFirst()) {
-            transition(claim, "MATCHING", "MATCHED_PENDING_SETTLEMENT");
+            if (db.update("""
+                    update orders set version=version+1,updated_at=now(),
+                        status=case when status='MATCHING' then 'MATCHED_PENDING_SETTLEMENT' else status end
+                    where id in (?,?) and status in ('MATCHING','CANCELLING','CANCEL_PENDING_SETTLEMENT')
+                    """, claim.buy(), claim.sell()) != 2) throw conflict();
             db.update("update match_claims set confirmed_at=now(),retry_at=null where execution_id=?", id);
         }
     }

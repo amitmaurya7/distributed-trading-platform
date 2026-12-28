@@ -1,6 +1,6 @@
-# Simulated full-quantity execution
+# Simulated LIMIT executions
 
-Apply User Service Flyway V7 through V10 after V1–V6. Update all Order readers and workers before
+Apply User Service Flyway V7 through V11 after V1–V6. Update all Order readers and workers before
 enabling Matching Engine on port 8085. Older readers cannot decode the new order statuses.
 Matching Engine uses the existing DB_URL, DB_USERNAME and DB_PASSWORD settings and validates
 the schema. It exposes GET /actuator/health only. Matching defaults to disabled. Review all historical PENDING orders before enabling.
@@ -43,9 +43,9 @@ No request body or caller-specified economic terms are accepted as execution ins
 
 ## Execution and recovery
 
-1. Order filters accepted, unfilled PENDING LIMITs on the same active stock with distinct
+1. Order filters accepted LIMITs with executable quantity on the same active stock with distinct
    owners and accounts. It checks immutable placement terms and exact HELD cash/share identities
-   through V7 read views. Only equal quantities and crossing prices qualify. Rank compatible
+   through V11 read views. Crossing prices are required. Unequal sizes require MATCHING_PARTIAL_ENABLED=true on Order. Rank compatible
    pairs by BUY price descending, creation time and ID ascending, then SELL price ascending,
    creation time and ID ascending. The earlier (created_at,id) supplies the limit price.
    A seller-first price producing a sub-scale total is skipped. The BUY hold bounds the total.
@@ -54,12 +54,11 @@ No request body or caller-specified economic terms are accepted as execution ins
    MATCHING. A claim stores both reservation references and an immutable execution UUID.
    The claim doubles as a durable delivery queue. No local transaction spans HTTP.
 3. Matching writes only trades. Java BigDecimal rejects rounding or overflow. The composite
-   foreign key binds the execution terms to the claim. Unique indexes prevent repeated
-   execution of either side. Existing historical trades keep a null execution ID.
-4. Order checks the committed execution_evidence view and atomically marks both orders
+   foreign key binds the execution terms to the claim. The original UUID and the pair of order IDs are unique per execution. Existing historical trades keep a null execution ID.
+4. Order checks the committed execution_evidence view and atomically moves open orders to
    MATCHED_PENDING_SETTLEMENT. The order version advances at both transitions. filledQuantity
-   remains zero. Neither service moves cash or shares. The separate settlement worker consumes the original
-   holds once, transfers the executed amount and shares, and returns the unused BUY hold.
+   stays unchanged. The separate settlement worker consumes each allocation once, transfers
+   that execution's value and shares, and returns the improvement on that slice.
    For 4 shares bid at 100 and sold at a resting 90, release 40 of the 400 hold to the buyer.
 
 Each poll uses separate retry and discovery batches. An empty result or failure ends that phase. A lost claim response,
@@ -72,12 +71,11 @@ unconfirmed claim in a controlled transaction. Preserve the same UUID and econom
 A lost confirmation response after commit needs no further work. Never reset claimed orders
 to PENDING on timeout. Investigate persistently overdue claims and repeated worker warnings
 against placements, trade evidence and both HELD references. Stop workers before maintenance.
-Retain V7–V9 and reconcile outstanding claims before rolling back any reader.
+Retain V7–V11 and reconcile outstanding claims before rolling back any reader.
 
 This version depends on one PostgreSQL schema for read views, row locks and integrity checks.
 Use dedicated roles with access to the required contracts and no cross-service business writes.
-Benchmark the compatible-pair join and monitor queue age before high-volume use. Partial fills,
-settlement and transfer of assets are outside this workflow.
+Benchmark the compatible-pair join and monitor queue age before high-volume use. Settlement runs separately.
 
 ## Verification
 
@@ -106,7 +104,7 @@ read matches the execution identity, both orders, instrument, quantity, price an
 Order rechecks both placements, holds and the resting price before confirmation. A conflict
 keeps both orders claimed for reconciliation. Never manually release one side.
 
-Priority is deterministic among compatible pairs in the selection snapshot. Unequal lots can
+Priority is deterministic among compatible pairs in the selection snapshot. With partial matching disabled, unequal lots can
 wait indefinitely, even if aggregate liquidity is sufficient. The worker skips incompatible
 pairs and globally ranks bids, so busy books can also delay other instruments.
 
@@ -129,7 +127,7 @@ confirmed match even if it crashed before scheduling work. Order remains respons
 both order transitions. Account and Portfolio alone mutate their respective balances.
 This is a recoverable sequence of local commits. Users can observe intermediate effects.
 
-1. Apply User Service V10 before starting any updated reader. Review older confirmed
+1. Apply User Service V11 before starting any updated reader. Review older confirmed
    executions, original blocks and existing holds before enabling settlement.
 2. Configure DB_URL, DB_USERNAME and DB_PASSWORD privately per service. Provide one new
    high-entropy SETTLEMENT_TOKEN (32 random bytes encoded as 64 lowercase hex) to Account,
@@ -163,7 +161,7 @@ poll. The receipts, original ledger and both reservations determine actual progr
 | TRANSFER | cash_captures and gross debit | Seller due plus buyer due equals gross capture |
 | PAYOUT | inventory_transfers and consumed shares | Same payables, shares already delivered |
 | FILL | cash_payouts, seller credit and any positive refund | Zero clearing, both orders awaiting update |
-| FINALIZE | order_fills and two complete quantities | Pending trade only |
+| FINALIZE | order_fills and two cumulative quantity increments | Pending trade only |
 | DONE | SETTLED and settled_at | No more writes |
 
 Account locks the reservation then both wallets in ID order. It allocates incoming headroom
@@ -177,7 +175,7 @@ four shares, Account credits both recipients atomically. See [cash](../account-s
 |---|---|
 | A–C, L, P. No intent, coordinator or database offline | Rediscover confirmed trades, resume expired leases after availability returns |
 | D–I. Outage or acknowledgement lost | Read next_step. Both cash disbursements commit together. Check settlement_clearing before any intervention |
-| J–K. Last commit uncertain | FILLED permits guarded finalization. DONE preserves timestamp |
+| J–K. Last commit uncertain | An execution-specific fill receipt permits guarded finalization. DONE preserves timestamp |
 | M–O. Competing workers, manual retries, rollback | Serialize by intent UUID. Rollback leaves previous proof intact |
 | Q–R. Inconsistent terms, proof or response | Reject and pause. Never issue cancellation compensation |
 | S–T. Late release or completed replay | FK backing and terminal consumption fence release. Reuse original receipts |
@@ -204,7 +202,7 @@ Shared PostgreSQL and proof views are a temporary compromise. Restrict runtime r
 their own writes and necessary reads. Privileged database writers are trusted. Independent
 databases would require durable authenticated events, inbox/outbox deduplication and
 independent reconciliation. Before production also add managed service identities, rotation,
-operational repair tooling, capacity alerts and load testing. Full quantities only.
+operational repair tooling, capacity alerts and load testing.
 
 ### DTP-012 verification map
 
@@ -245,3 +243,10 @@ Offline calls in E use a proxy returning 503. Expiring the lease in the test dat
 forces concurrent delivery without depending on scheduler timing. The last step has no
 network acknowledgement. Killing its process after commit and replaying proof tests
 the equivalent recovery boundary.
+
+## Partial LIMIT fills
+
+After the [coordinated V11 rollout](../user-service/README.md#v11-rollout), set
+`MATCHING_PARTIAL_ENABLED=true` on **Order Service** to discover unequal remainders.
+Matching and settlement retain their own enable switches and separate credentials.
+Read the [execution model and verification matrix](PARTIAL_FILLS.md) before rollout.

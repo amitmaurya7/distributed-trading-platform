@@ -132,7 +132,7 @@ wallet lock held while Portfolio reserves inventory. Restrict ingress and use HT
 
 ## Simulated cash settlement
 
-After V10, set SETTLEMENT_TOKEN as described in [settlement operations](../matching-engine-service/README.md#settlement).
+After V11, set SETTLEMENT_TOKEN as described in [settlement operations](../matching-engine-service/README.md#settlement).
 POST /internal/v1/settlements/{executionId}/CAPTURE consumes only the original HELD
 BUY with matching ORDER_BLOCK. TRADE_DEBIT records gross blocked cash removed.
 The immutable capture opens two payables in settlement_clearing. incoming_settlement
@@ -143,3 +143,25 @@ receipt and no zero ledger row. Ledger balance_after always means available cash
 Reconcile across both wallets including blocked amounts plus outstanding payables.
 Locks follow intent, original reservation for capture, then ascending account ID.
 Neither endpoint accepts amounts or invokes deposit, withdrawal or release.
+
+## V11 partial cash accounting
+
+Use the [coordinated rollout](../user-service/README.md#v11-rollout). The placement UUID
+and gross ORDER_BLOCK stay fixed. Each claim allocates its quantity times BUY limit.
+CAPTURE debits only that allocation and opens the execution's two payables. PAYOUT
+atomically credits seller and buyer. The portion of the original reservation that is
+still blocked is cash_backing.outstanding for HELD rows. At exhaustion the original
+reservation becomes CONSUMED. A partial cancellation records one residual_releases
+receipt and ORDER_RELEASE under the original UUID. Repeating it returns the same proof.
+
+For every matched BUY the following must return no rows. Reconcile blocked balances
+against all HELD outstanding amounts and reconcile incoming_settlement to unpaid clearing.
+
+```sql
+select * from cash_allocation_summary
+where original <> pending_capture + clearing + paid + improvement + residual_hold + released
+   or residual_hold < 0;
+```
+
+A 10 × 100 bid taking resting asks of 4 × 90 and 3 × 95 pays 645, refunds 55 and
+keeps 300 blocked until cancellation. Never add captured funds to pending_capture again.

@@ -90,6 +90,25 @@ public class Order {
     )
     private BigDecimal filledQuantity = BigDecimal.ZERO;
 
+    @Column(name="claimed_quantity", precision=19, scale=4, insertable=false, updatable=false)
+    private BigDecimal claimedQuantity = BigDecimal.ZERO;
+
+    @Column(name="cancelled_quantity", precision=19, scale=4, insertable=false, updatable=false)
+    private BigDecimal cancelledQuantity = BigDecimal.ZERO;
+
+    public BigDecimal getCommittedQuantity() {
+        return claimedQuantity.subtract(filledQuantity).max(BigDecimal.ZERO);
+    }
+
+    public BigDecimal getRemainingQuantity() {
+        return status == OrderStatus.CANCELLING ? BigDecimal.ZERO :
+                quantity.subtract(claimedQuantity.max(filledQuantity)).subtract(cancelledQuantity);
+    }
+
+    public BigDecimal getCancelledQuantity() {
+        return cancelledQuantity;
+    }
+
     @NotNull(message = "Order status is required")
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)

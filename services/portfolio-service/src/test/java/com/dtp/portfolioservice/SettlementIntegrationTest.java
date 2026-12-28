@@ -154,4 +154,33 @@ class SettlementIntegrationTest {
             db.execute("drop trigger skip_change on "+table);
         }
     }
+
+    @Autowired com.dtp.portfolioservice.service.ShareReservations reservations;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+    void cancelResidualBeforeOrAfterTransfer(boolean first) throws Exception {
+        seed(fixture().replace("90,4,2,null","90,9,2,null").replace("2,2,1,4,'HELD'","2,2,1,9,'HELD'")
+                .replace("10,42,5","10,42,10"));
+        var ref = db.queryForObject("select sell_reference from match_claims",UUID.class);
+        var cmd = new com.dtp.portfolioservice.service.ShareReservations.Command(2,2,1,new java.math.BigDecimal("5"));
+        var cancel = new com.dtp.portfolioservice.service.ShareReservations.Cancellation(2,cmd);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> reservations.cancel(ref,cancel))
+                .isInstanceOf(com.dtp.portfolioservice.service.ShareReservations.ReferenceConflict.class);
+        if (!first) apply("TRANSFER");
+        db.update("update orders set status='CANCELLING' where id=2");
+        db.update("update holdings set blocked_quantity=blocked_quantity-1 where account_id=2");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> reservations.cancel(ref,cancel))
+                .isInstanceOf(com.dtp.portfolioservice.service.ShareReservations.ReferenceConflict.class);
+        db.update("update holdings set blocked_quantity=blocked_quantity+1 where account_id=2");
+        var proof = reservations.cancel(ref,cancel);
+        assertThat(reservations.cancel(ref,cancel)).isEqualTo(proof);
+        check("select blocked_quantity from holdings where account_id=2",first ? 5 : 1);
+        if (first) apply("TRANSFER");
+        apply("TRANSFER");
+        check("select sum(quantity) from holdings",10);
+        check("select count(*) from holdings where account_id=2 and quantity=6 and average_price=42 and blocked_quantity=1",1);
+        check("select units from residual_releases",5);
+        check("select count(*) from inventory_backing where outstanding=0 and state='CONSUMED'",1);
+    }
 }

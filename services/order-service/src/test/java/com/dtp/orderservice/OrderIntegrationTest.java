@@ -417,7 +417,9 @@ class OrderIntegrationTest {
         long id = accepted.orderId();
         mvc.perform(post(BASE + "/" + id + "/cancel").header("Authorization", "Bearer other"))
                 .andExpect(status().isNotFound());
-        String cancelled = result.replace("PENDING", "CANCELLED");
+        String cancelled = result.replace("PENDING", "CANCELLED")
+                .replace("\"remainingQuantity\":5.0000", "\"remainingQuantity\":0.0000")
+                .replace("\"cancelledQuantity\":0.0000", "\"cancelledQuantity\":5.0000");
         cancel(id).andExpect(status().isOk()).andExpect(content().string(cancelled));
         cancel(id).andExpect(status().isOk()).andExpect(content().string(cancelled));
         sell().andExpect(status().isOk()).andExpect(content().string(cancelled));

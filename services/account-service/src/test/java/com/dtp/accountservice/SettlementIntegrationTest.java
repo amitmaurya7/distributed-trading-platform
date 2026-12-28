@@ -181,4 +181,34 @@ class SettlementIntegrationTest {
             db.execute("drop trigger skip_change on "+table);
         }
     }
+
+    @Autowired com.dtp.accountservice.service.ReservationService reservations;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+    void cancelResidualBeforeOrAfterCapture(boolean first) throws Exception {
+        seed(fixture().replace("100,4,1,400","100,10,1,1000").replace("400","1000").replace("410","1010"));
+        var ref = db.queryForObject("select buy_reference from match_claims",UUID.class);
+        var cmd = new com.dtp.accountservice.service.ReservationService.Command(1,1,new java.math.BigDecimal("600"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> reservations.releaseAccepted(ref,cmd))
+                .isInstanceOf(com.dtp.accountservice.exception.WalletConflictException.class);
+        if (!first) apply("CAPTURE");
+        db.update("update orders set status='CANCELLING' where id=1");
+        db.update("update accounts set blocked_balance=blocked_balance-1 where id=1");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> reservations.releaseAccepted(ref,cmd))
+                .isInstanceOf(com.dtp.accountservice.exception.WalletConflictException.class);
+        db.update("update accounts set blocked_balance=blocked_balance+1 where id=1");
+        var proof = reservations.releaseAccepted(ref,cmd);
+        assertThat(reservations.releaseAccepted(ref,cmd)).isEqualTo(proof);
+        check("select blocked_balance from accounts where id=1",first ? 410 : 10);
+        if (first) apply("CAPTURE");
+        apply("CAPTURE");
+        transfer();
+        apply("PAYOUT");
+        check("select blocked_balance from accounts where id=1",10);
+        check("select available_balance from accounts where id=1",1230);
+        check("select available_balance from accounts where id=2",360);
+        check("select count(*) from wallet_transactions where transaction_type='ORDER_RELEASE' and amount=600",1);
+        check("select count(*) from cash_backing where outstanding=0 and state='CONSUMED'",1);
+    }
 }

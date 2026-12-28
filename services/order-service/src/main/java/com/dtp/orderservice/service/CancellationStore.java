@@ -37,19 +37,23 @@ public class CancellationStore {
         String status = db.query("select status from orders where id=? and owner_id=? for update",
                 (rs, n) -> rs.getString(1), target.id(), target.owner()).stream().findFirst()
                 .orElseThrow(() -> new PlacementException(HttpStatus.NOT_FOUND, "Order not found."));
-        if ("CANCELLED".equals(status)) {
+        if (List.of("CANCELLED","PARTIALLY_FILLED_CANCELLED","CANCEL_PENDING_SETTLEMENT").contains(status)) {
             return Optional.empty();
         }
         Instruction release = db.<Instruction>query("""
-                select p.reference, o.account_id, o.reserved_amount, o.order_side, o.instrument_id, o.quantity
+                select p.reference, o.account_id, ((o.quantity-o.claimed_quantity)*o.price)::numeric(19,4) as reserved_amount,
+                       o.order_side, o.instrument_id, o.quantity-o.claimed_quantity as quantity
                 from orders o
                 join order_placements p on p.order_id=o.id and p.state='ACCEPTED' and p.order_side=o.order_side
                     and p.owner_id=o.owner_id and p.account_id=o.account_id and p.instrument_id=o.instrument_id
                     and p.quantity=o.quantity and p.price=o.price
                     and ((o.order_side='BUY' and p.quantity*p.price=o.reserved_amount)
                       or (o.order_side='SELL' and o.reserved_amount is null))
-                where o.id=? and o.status in ('PENDING','CANCELLING')
-                    and o.order_type='LIMIT' and o.filled_quantity=0
+                where o.id=? and o.order_type='LIMIT' and o.quantity>o.claimed_quantity
+                    and ((o.status in ('PENDING','CANCELLING') and o.filled_quantity=0 and o.claimed_quantity=0)
+                      or (o.status in ('PARTIALLY_FILLED','MATCHING','MATCHED_PENDING_SETTLEMENT','CANCELLING')
+                        and o.claimed_quantity>0 and exists(select from order_totals q where q.id=o.id
+                            and q.allocated=o.claimed_quantity and q.settled=o.filled_quantity)))
                 """, (rs, n) -> {
                     UUID reference = rs.getObject("reference", UUID.class);
                     long account = rs.getLong("account_id");
@@ -62,9 +66,9 @@ public class CancellationStore {
                     if ("CANCELLING".equals(status)) {
                         return new InconsistentIntent();
                     }
-                    return new PlacementException(HttpStatus.CONFLICT, "Only eligible unfilled LIMIT orders can be cancelled.");
+                    return new PlacementException(HttpStatus.CONFLICT, "Only open LIMIT quantities can be cancelled.");
                 });
-        if ("PENDING".equals(status)) {
+        if (!"CANCELLING".equals(status)) {
             db.update("""
                     update orders set status='CANCELLING', version=version+1, updated_at=now(),
                         cancel_retry_at=now()+make_interval(secs => ?) where id=?
@@ -90,8 +94,13 @@ public class CancellationStore {
     @Transactional
     public void finish(Target target) {
         db.update("""
-                update orders set status='CANCELLED', version=version+1, updated_at=now(), cancel_retry_at=null
-                where id=? and owner_id=? and status='CANCELLING' and filled_quantity=0
+                update orders o set status=case when claimed_quantity=0 then 'CANCELLED'
+                        when filled_quantity=claimed_quantity then 'PARTIALLY_FILLED_CANCELLED'
+                        else 'CANCEL_PENDING_SETTLEMENT' end,
+                    cancelled_quantity=quantity-claimed_quantity, version=version+1, updated_at=now(), cancel_retry_at=null
+                where id=? and owner_id=? and status='CANCELLING'
+                    and ((claimed_quantity=0 and filled_quantity=0)
+                        or exists(select from residual_releases r where r.order_id=o.id))
                 """, target.id(), target.owner());
     }
 
