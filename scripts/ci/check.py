@@ -54,7 +54,7 @@ def inspect_tree():
                               content, re.I), "Unsafe workflow environment")
     migration = Path("services/user-service/src/main/resources/db/migration")
     checksums = Path("scripts/ci/migrations.sha256").read_text().splitlines()
-    require(len(checksums) == 11, "Missing migration baseline")
+    require(len(checksums) == 12, "Missing migration baseline")
     for line in checksums:
         digest, filename = line.split()
         require(hashlib.sha256((migration / filename).read_bytes()).hexdigest() == digest,
@@ -94,6 +94,11 @@ def main():
         paths = [os.fsdecode(p) for p in names.split(b"\0") if p]
         require(not any(re.fullmatch(r"services/user-service/src/main/resources/db/migration/V(?:[1-9]|1[01])__.*", p)
                         for p in paths), "Do not edit V1-V11, add a new migration")
+        # V12 may first appear in this PR. Protect it on every subsequent comparison.
+        v12 = "services/user-service/src/main/resources/db/migration/V12__transactional_outbox.sql"
+        if v12 in paths:
+            require(not subprocess.check_output(["git", "ls-tree", base, "--", v12]),
+                    "V12 already exists on the base, add a new migration")
     else:
         base = ""
     level = risk(paths)

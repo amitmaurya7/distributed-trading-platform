@@ -290,6 +290,10 @@ class OrderIntegrationTest {
         cancel(id).andExpect(status().isOk()).andExpect(content().string(result));
         place().andExpect(status().isOk()).andExpect(content().string(result));
         assertThat(current()).isEqualTo(placement);
+        assertThat(db.queryForList("""
+                select event_type from domain_outbox where aggregate_id=? and valid_event(event_type,payload)
+                order by aggregate_sequence
+                """,String.class,Long.toString(id))).containsExactly("ORDER_PLACED","ORDER_CANCELLED");
         verify(client).send(any(), eq(RESERVE));
         verify(client).releaseAccepted(new Release(
                 placement.reference(), 7, 1, placement.request().reserve()));
