@@ -1,5 +1,7 @@
 # Distributed Trading Platform
 
+See [CI quality gates and troubleshooting](docs/ci.md) for required verification.
+
 ## Overview
 
 Distributed Trading Platform is a microservices-based trading application designed to simulate real-world order processing, trade execution, portfolio management, and market data handling using modern distributed system principles.
