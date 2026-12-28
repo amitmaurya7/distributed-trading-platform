@@ -194,6 +194,8 @@ def verify():
         with ThreadPoolExecutor(4) as pool:
             assert list(pool.map(lambda key: post(routes[step]+"/internal/v1/settlements/"+key+"/"+step),ids)) == ids
         conserved()
+        if step != "FILL":
+            assert sql("select count(*) from domain_outbox where event_type='TRADE_SETTLED'") == "0"
         if step == "CAPTURE":
             assert sql("select blocked_balance=300 from accounts where id=1") == "t"
             assert sql("select sum(seller_due+buyer_due)=1400 from settlement_clearing") == "t"
@@ -241,7 +243,11 @@ def verify():
 
     def snapshot():
         return [sql("select md5(string_agg(row_to_json(t)::text,',' order by row_to_json(t)::text)) from "+table+" t")
-                for table in ("wallet_transactions","accounts","holdings","trades","orders","residual_releases")]
+                for table in ("wallet_transactions","accounts","holdings","trades","orders","residual_releases","domain_outbox")]
+    assert sql("""select count(*)=6 and count(distinct aggregate_id)=6 from domain_outbox
+                  where event_type='TRADE_SETTLED' and valid_event(event_type,payload)""") == "t"
+    assert sql("""select count(*)=6 from domain_outbox where event_type='TRADE_EXECUTED'""") == "t"
+    assert sql("""select count(*)=3 from domain_outbox where event_type='ORDER_CANCELLED'""") == "t"
     before = snapshot()
     kill(normal)
     kill(order_proc)

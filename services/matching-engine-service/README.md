@@ -250,3 +250,5 @@ After the [coordinated V11 rollout](../user-service/README.md#v11-rollout), set
 `MATCHING_PARTIAL_ENABLED=true` on **Order Service** to discover unequal remainders.
 Matching and settlement retain their own enable switches and separate credentials.
 Read the [execution model and verification matrix](PARTIAL_FILLS.md) before rollout.
+
+See [transactional events](../../docs/events.md) for the optional Kafka relay, delivery guarantees and recovery.

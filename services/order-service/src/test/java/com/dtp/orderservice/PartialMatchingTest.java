@@ -28,7 +28,7 @@ class PartialMatchingTest {
     @Autowired CancellationStore cancellations;
 
     private void init(boolean buy) throws Exception {
-        db.execute("truncate users,instruments,wallet_reservations,share_reservations cascade");
+        db.execute("truncate domain_outbox,users,instruments,wallet_reservations,share_reservations cascade");
         String sql = Files.readString(Path.of("src/test/settlement.sql")).split("insert into match_claims")[0]
                 .replace("MATCHED_PENDING_SETTLEMENT","PENDING");
         db.execute(buy ? sql.replace("100,4,1,400","100,10,1,1000").replace("400","1000")
@@ -62,6 +62,9 @@ class PartialMatchingTest {
                 select execution_id,buy_order_id,sell_order_id,instrument_id,quantity,price,quantity*price
                 from match_claims where execution_id=?
                 """,c.executionId());
+        assertThat(db.queryForObject("select count(*) from domain_outbox where aggregate_id=?",
+                Integer.class,c.executionId().toString())).isZero();
+        book.confirm(c.executionId());
         book.confirm(c.executionId());
     }
 
@@ -85,6 +88,11 @@ class PartialMatchingTest {
             confirm(claim);
             assertThat(book.claim(pair.buy(),pair.sell())).isEqualTo(claim);
         }
+        assertThat(db.queryForObject("""
+                select count(*) from domain_outbox o join trades t on t.execution_id::text=o.aggregate_id
+                where event_type='TRADE_EXECUTED' and valid_event(event_type,payload)
+                    and payload->>'price'=t.price::text and payload->>'quantity'=t.quantity::text
+                """,Integer.class)).isEqualTo(3);
         assertThat(db.queryForObject("select sum(quantity) from trades",Integer.class)).isEqualTo(10);
         assertThat(db.queryForObject("select count(distinct execution_id) from trades",Integer.class)).isEqualTo(3);
         assertThat(db.queryForObject("select claimed_quantity from orders where id=?",Integer.class,buy?1:2)).isEqualTo(10);
@@ -113,6 +121,10 @@ class PartialMatchingTest {
                 """);
         cancellations.finish(target);
         assertThat(cancellations.begin(target)).isEmpty();
+        assertThat(db.queryForObject("""
+                select payload->>'cancelledQuantity' from domain_outbox
+                where event_type='ORDER_CANCELLED' and valid_event(event_type,payload)
+                """,String.class)).isEqualTo("6.0000");
         assertThat(db.queryForObject("select cancelled_quantity from orders where id=?",Integer.class,target.id())).isEqualTo(6);
     }
 
