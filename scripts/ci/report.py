@@ -49,7 +49,18 @@ def diagnostics(service, log):
         if re.fullmatch(r"TEST-[\w.$-]+\.xml", path.name):
             lines.append(path.name + " " + " ".join(
                 f"{k}={int(root.get(k, '0'))}" for k in ("tests", "failures", "errors", "skipped")))
-    print(lines[0])
+        for case in root.findall("testcase"):
+            for failure in case.findall("failure") + case.findall("error"):
+                # Extract only source locations and exception classes, never messages.
+                frames = re.findall(r"\((\w+Test\.java:\d+)\)", failure.text or "")
+                if frames:
+                    lines.append("Failed at " + frames[0])
+    causes = re.findall(r"Caused by: ([\w.$]+(?:Exception|Error))\b", raw)
+    if causes:
+        lines.append("Causes " + ", ".join(dict.fromkeys(causes[:10])))
+    for line in dict.fromkeys(lines):
+        if not line.startswith("TEST-") or re.search(r"(?:failures|errors|skipped)=[1-9]", line):
+            print(f"::error::{line}")
     (output / "tests.txt").write_text("\n".join(lines) + "\n")
 
 
