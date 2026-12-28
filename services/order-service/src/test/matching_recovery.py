@@ -189,7 +189,7 @@ def verify():
     assert sql("select count(*) from trades") == "1"
     assert sql("select count(*) from trades join match_claims using(execution_id) where confirmed_at is not null") == "1"
     for token, order, body, key in ((buyer, buy, bid, "bid"), (seller, sell, ask, "ask")):
-        assert call(orders, 200, body, token, key) == dict(order, status="MATCHED_PENDING_SETTLEMENT")
+        assert call(orders, 200, body, token, key) == dict(order, status="MATCHED_PENDING_SETTLEMENT", remainingQuantity=0, committedUnsettledQuantity=order["quantity"])
         receipt, = call(trades+"/me", 200, token=token)
         assert receipt["orderId"] == order["id"] and receipt["side"] == body["orderSide"]
         assert receipt["totalAmount"] == 360 and receipt["price"] == 90

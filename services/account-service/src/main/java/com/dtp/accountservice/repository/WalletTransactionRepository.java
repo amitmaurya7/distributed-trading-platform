@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Optional;
 
 public interface WalletTransactionRepository extends JpaRepository<WalletTransaction, Long> {
-    @Query(value = "select coalesce(sum(amount),0) from wallet_reservations where account_id=:accountId and state='HELD'", nativeQuery = true)
+    @Query(value = "select coalesce(sum(outstanding),0) from cash_backing where account_id=:accountId and state='HELD'", nativeQuery = true)
     BigDecimal heldForOrders(long accountId);
 
     @Query("""

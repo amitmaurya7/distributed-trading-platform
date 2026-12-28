@@ -59,7 +59,7 @@ public class SettlementService {
                 update holdings set quantity=quantity-?,blocked_quantity=blocked_quantity-?,
                     average_price=case when quantity=? then 0 else average_price end,updated_at=now(),version=version+1
                 where account_id=? and instrument_id=? and blocked_quantity>=?
-                    and blocked_quantity=(select sum(quantity) from share_reservations
+                    and blocked_quantity=(select sum(outstanding) from inventory_backing
                         where account_id=? and instrument_id=? and state='HELD')
                 """, quantity, quantity, quantity, seller, instrument, quantity, seller, instrument) == 1);
         var holding = db.queryForMap("select quantity,average_price from holdings where account_id=? and instrument_id=?",
@@ -74,7 +74,9 @@ public class SettlementService {
                 """, total, average, buyer, instrument) == 1);
         db.update("insert into inventory_transfers(execution_id) values(?)", id);
         require(db.update("""
-                update share_reservations set state='CONSUMED',updated_at=now() where reference=? and state='HELD'
+                update share_reservations h set state=case when b.outstanding=0 then 'CONSUMED' else 'HELD' end,
+                    updated_at=now() from inventory_backing b where b.reference=h.reference
+                    and h.reference=? and h.state='HELD' and b.outstanding>=0
                 """, reference) == 1);
     }
 }

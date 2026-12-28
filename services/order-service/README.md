@@ -1,6 +1,6 @@
 # Simulated LIMIT order placement
 
-Order Service listens on 8084. Apply User Service Flyway V1–V10 first. Then start User (8081),
+Order Service listens on 8084. Apply User Service Flyway V1–V11 first. Then start User (8081),
 Market Data (8083), Account (8082), Portfolio (8086) and Order services. Only User runs Flyway.
 The other services keep Flyway disabled
 and validate their mappings. All services currently use one PostgreSQL schema. Use separate roles
@@ -143,8 +143,7 @@ retains its original quantity, price and zero filledQuantity. Example 200 respon
    resumes the intent. Portfolio replays the durable proof even if shares have been reused.
 
 Matching acquires the same order locks and rechecks status and filled quantity.
-A CANCELLING or CANCELLED order is ineligible. MATCHING and MATCHED_PENDING_SETTLEMENT
-exclude cancellation even though filled quantity remains zero. Partial fills are unsupported.
+A cancellation fence prevents new claims. An execution claim protects its entire allocation.
 
 ### Recovery operations
 
@@ -215,15 +214,47 @@ Keep V5 and use a forward fix. Never let BUY-only workers process pending SELL p
 
 See [Matching Engine](../matching-engine-service/README.md) for rollout, execution priority,
 internal authentication, recovery and the owner-scoped trade API on this service.
-Both MATCHING and MATCHED_PENDING_SETTLEMENT are unavailable for cancellation.
+A fully allocated order cannot be cancelled, including while settlement is pending.
 Placement retries retain the original order ID and show its current status.
 
 ## Settlement finalization
 
-After V10, provision SETTLEMENT_TOKEN per [settlement operations](../matching-engine-service/README.md#settlement).
+After V11, provision SETTLEMENT_TOKEN per [settlement operations](../matching-engine-service/README.md#settlement).
 POST /internal/v1/settlements/{executionId}/FILL locks intent then both orders by ascending
-ID. Verified cash and inventory receipts authorize one atomic transition to FILLED with
-full filledQuantity and one version increment each. An order_fills receipt fences retries.
+ID. Verified cash and inventory receipts authorize one atomic increment by the execution quantity
+on each order with one version increment each. An order_fills receipt fences retries.
 During recovery FILLED can briefly coexist with PENDING trade status. Confirmed history
-remains owner scoped. Original placement keys replay the same IDs. Neither matched nor
-filled orders are cancellable. No public settlement API exists.
+remains owner scoped. Original placement keys replay the same IDs. Only unclaimed residuals are cancellable. No public settlement API exists.
+
+## Partial LIMIT lifecycle
+
+Set MATCHING_PARTIAL_ENABLED=true on **Order** after the [V11 rollout](../user-service/README.md#v11-rollout).
+It defaults off to preserve equal-size discovery. Settlement and cancellation always
+understand previously allocated quantities. No new public command or credential is required.
+
+| Public quantity | Meaning |
+|---|---|
+| quantity | Original accepted shares, unchanged |
+| filledQuantity | Sum with durable order_fills receipts |
+| committedUnsettledQuantity | Claimed less filled, including claims still waiting for trade insertion |
+| remainingQuantity | Original less claimed and cancelled, zero during CANCELLING |
+| cancelledQuantity | Remainder released and confirmed by Order |
+
+During CANCELLING the difference between original and claimed is frozen until a release
+receipt is confirmed. reservedAmount remains the original BUY limit hold. GET /api/v1/orders/{id},
+GET /api/v1/orders/me and placement replay show current state. GET /api/v1/trades/me and
+GET /api/v1/trades/{id} show individual confirmed executions with their own immutable
+prices and settlement status. Internal UUIDs and counterparty details remain private.
+
+Order locks both rows in ascending ID order. The claim trigger checks exact minimum
+remaining quantity and maker price, then increments both claimed totals atomically.
+MATCHING excludes another discovery until confirmation. MATCHED_PENDING_SETTLEMENT can
+have a matchable tail. Each settled slice increments filledQuantity. With no pending
+claims the result is PARTIALLY_FILLED or FILLED according to remaining capacity.
+
+POST /api/v1/orders/{id}/cancel freezes the tail under that same row lock. The existing
+strict release request carries only the residual. The receiver verifies it against
+residual_authority. Order requires a residual_releases receipt to close a partial
+cancellation. CANCEL_PENDING_SETTLEMENT protects already committed slices until their last
+fill changes the status to PARTIALLY_FILLED_CANCELLED. Replays return the current state.
+A timeout leaves CANCELLING recoverable. Never compensate an execution as a placement.

@@ -151,6 +151,9 @@ class SettlementWorkerTest {
                         """)).isInstanceOf(DataIntegrityViolationException.class);
                 assertThat(proof).containsEntry("settlement_status","SETTLED").containsEntry("execution_id",id);
                 assertThat(proof.get("settled_at")).isNotNull();
+                migrations.target("11").load().migrate();
+                assertThat(db.queryForObject("select next_step from settlement_progress",String.class)).isEqualTo("DONE");
+                assertThat(db.queryForObject("select cancelled_quantity from orders where id=3",Integer.class)).isOne();
                 worker.advance(new SettlementWorker.Lease(id,1));
                 assertThat(db.queryForMap("select * from trades")).isEqualTo(proof);
             } finally {

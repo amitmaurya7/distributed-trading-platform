@@ -36,7 +36,8 @@ public class CancellationService {
         Target target = new Target(id, owner);
         advance(target);
         OrderResponse order = orders.get(owner, id);
-        if (order.status() != OrderStatus.CANCELLED) {
+        if (!java.util.Set.of(OrderStatus.CANCELLED, OrderStatus.PARTIALLY_FILLED_CANCELLED,
+                OrderStatus.CANCEL_PENDING_SETTLEMENT).contains(order.status())) {
             throw uncertain();
         }
         return order;

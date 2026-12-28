@@ -243,7 +243,7 @@ def verify():
         return orders + "/" + str(order["id"]) + "/cancel"
 
     def verify_refund(order, available, blocked, releases):
-        cancelled = dict(order, status="CANCELLED")
+        cancelled = dict(order, status="CANCELLED", remainingQuantity=0, cancelledQuantity=order["quantity"])
         assert call(cancel_url(order), 200, token=jwt) == cancelled
         wallet = call(account, 200, token=jwt)
         assert (wallet["availableBalance"], wallet["blockedBalance"]) == (available, blocked)
@@ -263,7 +263,7 @@ def verify():
             check(2000, 8000, 4, 1, 3)
     FaultProxy.cancellation = "normal"
     verify_refund(original, 4000, 6000, 2)
-    assert call(orders, 200, body, jwt, "after") == dict(original, status="CANCELLED")
+    assert call(orders, 200, body, jwt, "after") == dict(original, status="CANCELLED", remainingQuantity=0, cancelledQuantity=original["quantity"])
     print("Cancellation survived outage, pre-delivery timeout and lost refund response", flush=True)
 
     committed.clear()
@@ -299,7 +299,7 @@ def verify():
         return call(cancel_url(remaining), 200, token=jwt)
 
     with ThreadPoolExecutor(2) as pool:
-        assert list(pool.map(cancel_concurrently, range(2))) == [dict(remaining, status="CANCELLED")] * 2
+        assert list(pool.map(cancel_concurrently, range(2))) == [dict(remaining, status="CANCELLED", remainingQuantity=0, cancelledQuantity=remaining["quantity"])] * 2
     verify_refund(remaining, 10000, 0, 4)
     assert call(orders + "/me?status=CANCELLED", 200, token=jwt)["totalElements"] == 3
     # Simulated inventory exists only in the disposable database.
@@ -429,8 +429,8 @@ def verify():
         inventory(6 if mode == "after" else 8, 2)
         released(1 if mode == "after" else 0)
     FaultProxy.cancellation = "normal"
-    assert call(cancel_url(placed), 200, token=jwt) == dict(placed, status="CANCELLED")
-    assert call(orders, 200, sell, jwt, "sell-after") == dict(placed, status="CANCELLED")
+    assert call(cancel_url(placed), 200, token=jwt) == dict(placed, status="CANCELLED", remainingQuantity=0, cancelledQuantity=placed["quantity"])
+    assert call(orders, 200, sell, jwt, "sell-after") == dict(placed, status="CANCELLED", remainingQuantity=0, cancelledQuantity=placed["quantity"])
     assert sql("select reference from order_placements where request_key='sell-after'") == original_ref
     print("SELL cancel outage, pre-delivery timeout and lost receipt recovered once", flush=True)
 
@@ -466,12 +466,12 @@ def verify():
     orders = crash_cancel(remaining_sell, "crash", 3)
     released(3)
     inventory(0, 0)
-    assert call(cancel_url(remaining_sell), 200, token=jwt) == dict(remaining_sell, status="CANCELLED")
+    assert call(cancel_url(remaining_sell), 200, token=jwt) == dict(remaining_sell, status="CANCELLED", remainingQuantity=0, cancelledQuantity=remaining_sell["quantity"])
     print("SELL restart before and after release passed, three durable proofs, 10 available", flush=True)
 
     replacement = call(orders, 201, dict(sell, quantity=10), jwt, "reuse-all")
     inventory(10, 1)
-    assert call(cancel_url(placed), 200, token=jwt) == dict(placed, status="CANCELLED")
+    assert call(cancel_url(placed), 200, token=jwt) == dict(placed, status="CANCELLED", remainingQuantity=0, cancelledQuantity=placed["quantity"])
     inventory(10, 1)
     barrier = threading.Barrier(2)
 
@@ -480,7 +480,7 @@ def verify():
         return call(cancel_url(replacement), 200, token=jwt)
 
     with ThreadPoolExecutor(2) as pool:
-        assert list(pool.map(cancel_sell, range(2))) == [dict(replacement, status="CANCELLED")] * 2
+        assert list(pool.map(cancel_sell, range(2))) == [dict(replacement, status="CANCELLED", remainingQuantity=0, cancelledQuantity=replacement["quantity"])] * 2
     inventory(0, 0)
     released(4)
     history = call(orders + "/me?status=CANCELLED", 200, token=jwt)

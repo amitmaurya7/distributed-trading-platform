@@ -45,9 +45,17 @@ public class SettlementService {
         require(db.queryForList("select id from orders where id in (?,?) order by id for update",
                 Long.class, buy, sell).size() == 2);
         require(db.update("""
-                update orders set filled_quantity=quantity,status='FILLED',version=version+1,updated_at=now()
-                where id in (?,?) and status='MATCHED_PENDING_SETTLEMENT' and filled_quantity=0
-                """, buy, sell) == 2);
+                update orders set filled_quantity=filled_quantity+c.quantity,version=version+1,updated_at=now(),
+                    status=case
+                        when status in ('CANCELLING','MATCHING') then status
+                        when filled_quantity+c.quantity=orders.quantity then 'FILLED'
+                        when filled_quantity+c.quantity<claimed_quantity then status
+                        when cancelled_quantity>0 then 'PARTIALLY_FILLED_CANCELLED'
+                        else 'PARTIALLY_FILLED' end
+                from match_claims c where c.execution_id=? and orders.id in (?,?)
+                    and status in ('MATCHED_PENDING_SETTLEMENT','MATCHING','CANCELLING','CANCEL_PENDING_SETTLEMENT')
+                    and filled_quantity+c.quantity<=claimed_quantity
+                """, id, buy, sell) == 2);
         db.update("insert into order_fills(execution_id) values(?)", id);
     }
 }

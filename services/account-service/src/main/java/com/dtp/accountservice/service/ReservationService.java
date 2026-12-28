@@ -80,6 +80,11 @@ public class ReservationService {
     // A placement compensation fence is also RELEASED, but has no financial effect.
     @Transactional
     public Refund releaseAccepted(UUID reference, Command command) {
+        var residual = jdbc.queryForList("""
+                select a.order_id from residual_authority a where a.reference=? and a.order_side='BUY'
+                    and a.owner_id=? and a.account_id=? and a.refund=?
+                """, Long.class, reference, command.ownerId(), command.accountId(), command.amount());
+        if (!residual.isEmpty()) return releaseResidual(reference, command, residual.getFirst());
         State state = apply(reference, Action.CHECK, command).state();
         if (state != State.HELD && state != State.RELEASED) {
             throw new WalletConflictException("No accepted reservation.");
@@ -88,6 +93,31 @@ public class ReservationService {
         apply(reference, Action.RELEASE, command);
         requireEntry(reference, command, TransactionType.ORDER_RELEASE);
         return new Refund(reference, State.RELEASED, command.amount());
+    }
+
+    private Refund releaseResidual(UUID ref, Command cmd, long orderId) {
+        var original = jdbc.query("""
+                select amount from wallet_reservations where reference=? and owner_id=? and account_id=?
+                    and state in ('HELD','CONSUMED') for update
+                """, (r,n) -> r.getBigDecimal(1), ref, cmd.ownerId(), cmd.accountId()).stream()
+                .findFirst().orElseThrow(() -> new WalletConflictException("Missing reservation."));
+        requireEntry(ref, new Command(cmd.ownerId(), cmd.accountId(), original), TransactionType.ORDER_BLOCK);
+        if (!jdbc.queryForObject("select exists(select from residual_releases where reference=?)", Boolean.class, ref)) {
+            var account = accounts.findForUpdateByIdAndUserId(cmd.accountId(), cmd.ownerId()).orElseThrow();
+            boolean backed = jdbc.queryForObject("""
+                    select exists(select from cash_backing where reference=? and state='HELD' and outstanding>=?
+                        and (select sum(outstanding) from cash_backing where account_id=? and state='HELD')=?)
+                    """, Boolean.class, ref, cmd.amount(), cmd.accountId(), account.getBlockedBalance());
+            if (!backed) throw new WalletConflictException("Residual cash mismatch.");
+            move(account, ref, cmd.amount(), TransactionType.ORDER_RELEASE);
+            jdbc.update("insert into residual_releases(reference,order_id,units) values(?,?,?)", ref, orderId, cmd.amount());
+            jdbc.update("""
+                    update wallet_reservations set state='CONSUMED'
+                    where reference=? and exists(select from cash_backing where reference=? and outstanding=0)
+                    """, ref, ref);
+        }
+        requireEntry(ref, cmd, TransactionType.ORDER_RELEASE);
+        return new Refund(ref, State.RELEASED, cmd.amount());
     }
 
     private void requireEntry(UUID reference, Command command, TransactionType type) {

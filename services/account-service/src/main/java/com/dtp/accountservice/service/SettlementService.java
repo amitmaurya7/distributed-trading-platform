@@ -55,7 +55,7 @@ public class SettlementService {
                 update accounts set blocked_balance=blocked_balance-?,incoming_settlement=incoming_settlement+?,
                     updated_at=now(),version=version+1
                 where id=? and blocked_balance>=? and available_balance>=0
-                    and blocked_balance=(select sum(amount) from wallet_reservations where account_id=? and state='HELD')
+                    and blocked_balance=(select sum(outstanding) from cash_backing where account_id=? and state='HELD')
                 """, amount, terms.get("price_improvement"), buyer, amount, buyer) == 1);
         require(db.update("""
                 update accounts set incoming_settlement=incoming_settlement+?,updated_at=now(),version=version+1
@@ -63,8 +63,11 @@ public class SettlementService {
                 """, terms.get("total_amount"), terms.get("seller_account")) == 1);
         ledger(id, buyer, "TRADE_DEBIT", amount);
         db.update("insert into cash_captures(execution_id) values(?)", id);
-        require(db.update("update wallet_reservations set state='CONSUMED' where reference=? and state='HELD'",
-                reference) == 1);
+        require(db.update("""
+                update wallet_reservations w set state=case when b.outstanding=0 then 'CONSUMED' else 'HELD' end
+                from cash_backing b where b.reference=w.reference and w.reference=? and w.state='HELD'
+                    and b.outstanding>=0
+                """, reference) == 1);
     }
 
     private void lockAccounts(Map<String,Object> terms) {
