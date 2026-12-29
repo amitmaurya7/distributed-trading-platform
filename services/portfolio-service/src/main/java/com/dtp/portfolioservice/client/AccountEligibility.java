@@ -22,20 +22,24 @@ public class AccountEligibility {
                               @Value("${inventory.connect-timeout}") Duration connect,
                               @Value("${inventory.read-timeout}") Duration read,
                               @Value("${PORTFOLIO_ACCOUNT_TOKEN:}") String token) {
-        if (origin.getHost() == null || origin.getUserInfo() != null || origin.getQuery() != null
-                || origin.getFragment() != null || !Set.of("", "/").contains(origin.getPath())
-                || !connect.isPositive() || !read.isPositive()) {
-            throw new IllegalArgumentException("Invalid account origin or timeout");
-        }
-        if (!"https".equals(origin.getScheme()) && !("http".equals(origin.getScheme())
-                && Set.of("localhost", "127.0.0.1", "[::1]").contains(origin.getHost()))) {
-            throw new IllegalArgumentException("Remote account origins require HTTPS");
-        }
+        validate(origin, connect, read);
         var http = HttpClient.newBuilder().connectTimeout(connect).followRedirects(HttpClient.Redirect.NEVER).build();
         var factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(read);
         client = RestClient.builder().baseUrl(origin.toString()).requestFactory(factory).build();
         this.token = token;
+    }
+
+    static void validate(URI origin, Duration connect, Duration read) {
+        if (origin.getHost() == null || origin.getUserInfo() != null || origin.getQuery() != null
+                || origin.getFragment() != null || !Set.of("", "/").contains(origin.getPath())
+                || !connect.isPositive() || !read.isPositive()) {
+            throw new IllegalArgumentException("Invalid service origin or timeout");
+        }
+        if (!"https".equals(origin.getScheme()) && !("http".equals(origin.getScheme())
+                && Set.of("localhost", "127.0.0.1", "[::1]").contains(origin.getHost()))) {
+            throw new IllegalArgumentException("Remote service origins require HTTPS");
+        }
     }
 
     public Eligibility verify(long owner, long account) {

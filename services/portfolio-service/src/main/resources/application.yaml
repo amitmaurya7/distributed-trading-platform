@@ -36,3 +36,7 @@ inventory:
   account-origin: ${ACCOUNT_SERVICE_BASE_URL:http://localhost:8082}
   connect-timeout: 1s
   read-timeout: 2s
+
+portfolio:
+  user-origin: ${USER_SERVICE_BASE_URL:http://localhost:8081}
+  market-origin: ${MARKET_DATA_SERVICE_BASE_URL:http://localhost:8083}

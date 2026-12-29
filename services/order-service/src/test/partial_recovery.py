@@ -22,7 +22,8 @@ def verify():
     market = start("market-data")
     account = start("account", SETTLEMENT_TOKEN=SETTLE, USER_SERVICE_BASE_URL=user, ORDER_RESERVATION_TOKEN=TOKEN,
                     PORTFOLIO_ACCOUNT_TOKEN=LOOKUP)
-    portfolio = start("portfolio", SETTLEMENT_TOKEN=SETTLE, ACCOUNT_SERVICE_BASE_URL=account, PORTFOLIO_ACCOUNT_TOKEN=LOOKUP,
+    portfolio = start("portfolio", USER_SERVICE_BASE_URL=user, MARKET_DATA_SERVICE_BASE_URL=market,
+                      SETTLEMENT_TOKEN=SETTLE, ACCOUNT_SERVICE_BASE_URL=account, PORTFOLIO_ACCOUNT_TOKEN=LOOKUP,
                       ORDER_SHARE_TOKEN=SHARES)
     def launch_order():
         return start("order", MATCHING_PARTIAL_ENABLED="true", SETTLEMENT_TOKEN=SETTLE, MATCHING_ENABLED="true", MATCHING_TOKEN=MATCH, USER_SERVICE_BASE_URL=user,
@@ -42,6 +43,9 @@ def verify():
     buyer, seller, other = map(register, ("Alice", "Bob", "Carol"))
     buy_id = call(accounts, 201, {"accountType": "CASH"}, buyer)["id"]
     sell_id = call(accounts, 201, {"accountType": "CASH"}, seller)["id"]
+    positions = portfolio + "/api/v1/portfolio/accounts/"
+    acquired = positions + f"{buy_id}/holdings/1"
+    sold = positions + f"{sell_id}/holdings/2"
     wallet = accounts + "/" + str(buy_id)
     call(wallet+"/deposit", 201, {"amount": 4000}, buyer, "fund")
     order_proc = PROCESSES[-1]
@@ -136,6 +140,9 @@ def verify():
     assert sql("select count(distinct execution_id) from trades") == "4"
     for proc in workers:
         kill(proc)
+    call(acquired, 404, token=buyer)
+    held = call(sold, 200, token=seller)
+    assert held["totalQuantity"] == held["blockedQuantity"] == 10
     sell_url = orders+f"/{ask}/cancel"
     call(sell_url,404,token=other)
     crash_during(sell_url,seller,"residual_releases")
@@ -147,6 +154,8 @@ def verify():
     check(ask,seller,"CANCEL_PENDING_SETTLEMENT",0,7,0,3)
     assert sql("select blocked_quantity=7 from holdings where account_id=2 and instrument_id=2") == "t"
     conserved()
+    held = call(sold, 200, token=seller)
+    assert held["totalQuantity"] == 10 and held["blockedQuantity"] == 7 and held["availableQuantity"] == 3
     print("Four claims across a shared BUY and SELL. Concurrent SELL cancellation preserved seven shares.",flush=True)
 
     routes = dict(CAPTURE=account,TRANSFER=portfolio,PAYOUT=account,FILL=origin)
@@ -225,6 +234,11 @@ def verify():
     assert sql("select count(*) from wallet_transactions where transaction_type='TRADE_REFUND'") == "2"
     assert call(trades+"/me",200,token=other) == []
     assert len(call(trades+"/me",200,token=buyer)) == 4
+    call(acquired, 404, token=seller)
+    purchase = call(acquired, 200, token=buyer)
+    sale = call(sold, 200, token=seller)
+    assert purchase["totalQuantity"] == 7 and sale["totalQuantity"] == sale["availableQuantity"] == 3
+    assert purchase["quoteStatus"] == "UNAVAILABLE" and purchase["simulatedMarketValue"] is None
     conserved()
     print("1000 = 645 paid + 55 improvement + 300 released. Both cancelled tails are terminal.",flush=True)
 
@@ -261,6 +275,8 @@ def verify():
     for key in sql("select execution_id from trades").splitlines():
         for step, base in routes.items():
             assert post(base+"/internal/v1/settlements/"+key+"/"+step) == key
+    assert call(acquired, 200, token=buyer) == purchase
+    assert call(sold, 200, token=seller) == sale
     assert before == snapshot()
     print("Six settled trades and all economic snapshots unchanged after restart and replay.",flush=True)
     one = place(1,"BUY",3,100,"cancel-after-one")
