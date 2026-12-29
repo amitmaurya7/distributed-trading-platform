@@ -1,0 +1,344 @@
+{
+  "profile": "baseline",
+  "git": "485b73dbb8a21b158c1c5ae2f95edacf9668e2af",
+  "date": "2026-12-29T16:55:58.765680+00:00",
+  "observability": true,
+  "postgres": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "java": "openjdk 21.0.13.1 2026-11-17 LTS",
+  "seed": 6,
+  "full": false,
+  "cpu": "400000 100000",
+  "ram": "34359738368",
+  "clients": 2,
+  "k6": "grafana/k6:1.2.3@sha256:4f82892217f3110cb233e2b2622bcc97fabc70f14bd241fbfbfe7305105c68aa",
+  "java_runtime": "openjdk 21.0.13.1 2026-11-17 LTS",
+  "gateway_per_minute": {
+    "auth": 20,
+    "write": 60,
+    "read": 300,
+    "market": 600
+  },
+  "heap_mib": 300,
+  "monitoring_container_mib": 512,
+  "cache": true,
+  "kafka": "confluentinc/cp-kafka:7.6.1",
+  "probe_ms": [
+    735.4022139916196,
+    21.857620013179258
+  ],
+  "warmup_seconds": 0.7574978149787057,
+  "market": [
+    {
+      "ms": {
+        "med": 18.1797225,
+        "p(95)": 105.09003899999992,
+        "p(99)": 143.42873781,
+        "max": 148.248873
+      },
+      "seconds": 0.637059335,
+      "ok": 40,
+      "limited": 0,
+      "client": 0,
+      "server": 0,
+      "network": 0,
+      "timeout": 0,
+      "invalid": 0,
+      "requests": 40,
+      "rps": 62.78849991264942
+    },
+    {
+      "ms": {
+        "med": 18.186649,
+        "p(95)": 30.38116044999994,
+        "p(99)": 56.69964776999999,
+        "max": 60.727239
+      },
+      "seconds": 0.41603649200000004,
+      "ok": 40,
+      "limited": 0,
+      "client": 0,
+      "server": 0,
+      "network": 0,
+      "timeout": 0,
+      "invalid": 0,
+      "requests": 40,
+      "rps": 96.14541216735381
+    }
+  ],
+  "seconds": 9.348753801023122,
+  "http": {
+    "account": {
+      "requests": 3,
+      "rps": 0.3208983853732122,
+      "codes": {
+        "200": 3
+      },
+      "ms": {
+        "p50": 46.248,
+        "p95": 63.107,
+        "p99": 63.107,
+        "max": 63.107
+      }
+    },
+    "all": {
+      "requests": 20,
+      "rps": 2.1393225691547477,
+      "codes": {
+        "200": 13,
+        "201": 5,
+        "401": 1,
+        "409": 1
+      },
+      "ms": {
+        "p50": 60.481,
+        "p95": 2363.358,
+        "p99": 3340.732,
+        "max": 3340.732
+      }
+    },
+    "cancel": {
+      "requests": 1,
+      "rps": 0.1069661284577374,
+      "codes": {
+        "200": 1
+      },
+      "ms": {
+        "p50": 119.787,
+        "p95": 119.787,
+        "p99": 119.787,
+        "max": 119.787
+      }
+    },
+    "create": {
+      "requests": 1,
+      "rps": 0.1069661284577374,
+      "codes": {
+        "201": 1
+      },
+      "ms": {
+        "p50": 756.928,
+        "p95": 756.928,
+        "p99": 756.928,
+        "max": 756.928
+      }
+    },
+    "deposit": {
+      "requests": 2,
+      "rps": 0.2139322569154748,
+      "codes": {
+        "200": 1,
+        "201": 1
+      },
+      "ms": {
+        "p50": 60.481,
+        "p95": 380.329,
+        "p99": 380.329,
+        "max": 380.329
+      }
+    },
+    "history": {
+      "requests": 1,
+      "rps": 0.1069661284577374,
+      "codes": {
+        "200": 1
+      },
+      "ms": {
+        "p50": 91.073,
+        "p95": 91.073,
+        "p99": 91.073,
+        "max": 91.073
+      }
+    },
+    "invalid": {
+      "requests": 1,
+      "rps": 0.1069661284577374,
+      "codes": {
+        "401": 1
+      },
+      "ms": {
+        "p50": 7.241,
+        "p95": 7.241,
+        "p99": 7.241,
+        "max": 7.241
+      }
+    },
+    "login": {
+      "requests": 1,
+      "rps": 0.1069661284577374,
+      "codes": {
+        "200": 1
+      },
+      "ms": {
+        "p50": 2363.358,
+        "p95": 2363.358,
+        "p99": 2363.358,
+        "max": 2363.358
+      }
+    },
+    "me": {
+      "requests": 3,
+      "rps": 0.3208983853732122,
+      "codes": {
+        "200": 3
+      },
+      "ms": {
+        "p50": 24.931,
+        "p95": 29.902,
+        "p99": 29.902,
+        "max": 29.902
+      }
+    },
+    "order": {
+      "requests": 1,
+      "rps": 0.1069661284577374,
+      "codes": {
+        "200": 1
+      },
+      "ms": {
+        "p50": 29.764,
+        "p95": 29.764,
+        "p99": 29.764,
+        "max": 29.764
+      }
+    },
+    "placeBUY": {
+      "requests": 2,
+      "rps": 0.2139322569154748,
+      "codes": {
+        "200": 1,
+        "201": 1
+      },
+      "ms": {
+        "p50": 37.695,
+        "p95": 1138.027,
+        "p99": 1138.027,
+        "max": 1138.027
+      }
+    },
+    "register": {
+      "requests": 1,
+      "rps": 0.1069661284577374,
+      "codes": {
+        "201": 1
+      },
+      "ms": {
+        "p50": 3340.732,
+        "p95": 3340.732,
+        "p99": 3340.732,
+        "max": 3340.732
+      }
+    },
+    "withdraw": {
+      "requests": 3,
+      "rps": 0.3208983853732122,
+      "codes": {
+        "200": 1,
+        "201": 1,
+        "409": 1
+      },
+      "ms": {
+        "p50": 65.172,
+        "p95": 71.058,
+        "p99": 71.058,
+        "max": 71.058
+      }
+    }
+  },
+  "accepted_orders": 1,
+  "orders_per_second": 0.1069661284577374,
+  "targets": {
+    "market": true,
+    "account": true,
+    "placement": true
+  },
+  "connections_active_waiting": [
+    50,
+    0,
+    0
+  ],
+  "db": {
+    "claims": {
+      "calls": 1,
+      "total_ms": 0.27458899999999997,
+      "max_ms": 0.27458899999999997
+    },
+    "ledger": {
+      "calls": 13,
+      "total_ms": 1.1889210000000001,
+      "max_ms": 0.41981
+    },
+    "placement": {
+      "calls": 1,
+      "total_ms": 1.457913,
+      "max_ms": 1.457913
+    },
+    "retry": {
+      "calls": 6,
+      "total_ms": 3.673769,
+      "max_ms": 1.7367920000000001
+    },
+    "wallet": {
+      "calls": 4,
+      "total_ms": 0.256373,
+      "max_ms": 0.081371
+    }
+  },
+  "metrics": {
+    "cpu": {
+      "user-service": 0.20925,
+      "account-service": 0.168,
+      "market-data-service": 0.06425,
+      "portfolio-service": 0.06675,
+      "order-service": 0.271969696969697,
+      "api-gateway": 0.03175
+    },
+    "heap_bytes": {
+      "user-service": 92238784.0,
+      "account-service": 62795464.0,
+      "market-data-service": 149404472.0,
+      "portfolio-service": 60360328.0,
+      "order-service": 133549720.0,
+      "api-gateway": 63409680.0
+    },
+    "gc_seconds": {
+      "user-service": 0.053000000000000005,
+      "account-service": 0.047,
+      "market-data-service": 0.039999999999999994,
+      "portfolio-service": 0.019,
+      "order-service": 0.038,
+      "api-gateway": 0.045000000000000005
+    },
+    "pool_ratio": {
+      "user-service": 0.0,
+      "account-service": 0.0,
+      "market-data-service": 0.0,
+      "portfolio-service": 0.0,
+      "order-service": 0.0
+    },
+    "gateway_pending": {}
+  },
+  "redis": {
+    "keyspace_hits": 46,
+    "keyspace_misses": 2
+  },
+  "source": "Worktree based on git field before commit. Separate paired diagnostic during serial phase. No high-load runs.",
+  "retry_plan": [
+    "Limit",
+    "LockRows",
+    "Index Scan"
+  ],
+  "paired_ms": {
+    "direct": {
+      "p50": 8.304,
+      "p95": 33.389,
+      "p99": 33.389,
+      "max": 33.389
+    },
+    "gateway": {
+      "p50": 16.658,
+      "p95": 25.777,
+      "p99": 25.777,
+      "max": 25.777
+    }
+  }
+}

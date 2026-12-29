@@ -81,6 +81,12 @@ def main():
             local.start(full, seed=True, observability=observe)
             try:
                 exercise(local, full, observe)
+                if not full and "--performance" in sys.argv:
+                    sys.path.insert(0, str(ROOT / "scripts/performance"))
+                    import bench
+                    trial = bench.Trial(local)
+                    bench.exercise(trial, "smoke", 2)
+                    print("Performance smoke", trial.results["targets"])
             finally:
                 local.stop()
             assert not local.inventory()

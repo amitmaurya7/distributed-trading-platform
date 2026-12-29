@@ -36,6 +36,7 @@ jobs:
           fi
           /usr/bin/python3 -B scripts/ci/check.py
           /usr/bin/python3 -B -m unittest discover -s scripts/ci
+          python3 -B -m unittest discover -s scripts/performance
 
       - name: Review dependency changes
         if: github.event_name == 'pull_request' && steps.policy.outputs.dependencies == 'true'
@@ -109,7 +110,7 @@ jobs:
         run: |
           source "$RUNNER_TEMP/launcher-tests/bin/activate"
           export COVERAGE_FILE="$RUNNER_TEMP/launcher.coverage"
-          python -B -m coverage run --append --branch --source=scripts/dev scripts/dev/smoke.py --observability
+          python -B -m coverage run --append --branch --source=scripts/dev scripts/dev/smoke.py --observability --performance
           python -B -m coverage report --include='scripts/dev/monitoring.py' --fail-under=90
 
       - name: Upload sanitized test diagnostics
