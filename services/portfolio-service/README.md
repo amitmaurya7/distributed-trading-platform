@@ -93,3 +93,89 @@ committed untransferred quantity plus the open tail plus any released tail. Tran
 reduce seller total and blocked together. Residual cancellation reduces only blocked.
 The original reference and accepted snapshot stay fixed. A unique residual_releases row
 fences repeated cancellations. CONSUMED means no units remain blocked on this matched hold.
+
+## Authenticated portfolio reads
+
+Use one Authorization header with the user's Bearer JWT. Configure USER_SERVICE_BASE_URL
+(default http://localhost:8081), ACCOUNT_SERVICE_BASE_URL (http://localhost:8082) and
+MARKET_DATA_SERVICE_BASE_URL (http://localhost:8083). Use HTTPS except for loopback.
+Redirects are disabled. The inventory connect and read budgets default to 1s and 2s.
+
+A separate stateless filter chain delegates JWT verification and current user status
+to User Service GET /api/v1/users/me. The same JWT selects the owner's accounts via
+Account Service GET /api/v1/accounts/me. Only account IDs and eligibility are retained
+in the request principal. Market Data receives no credentials. Service tokens cannot
+authenticate these routes and user JWTs have no internal permissions.
+
+All routes below are GET under `/api/v1/portfolio`.
+
+| Route | Result |
+| --- | --- |
+| /me | Positions across eligible accounts, kept separate by account |
+| /me/summary | Combined summary across eligible accounts |
+| /accounts/{accountId} | Positions for one owned active CASH account |
+| /accounts/{accountId}/summary | Full summary for one eligible account |
+| /accounts/{accountId}/holdings/{instrumentId} | One positive position |
+
+List routes accept page (0–10000, default 0) and size (1–100, default 20).
+Responses contain page, size, hasNext and content ordered by accountId then instrumentId.
+Each page is an independent snapshot. Closed positions with zero shares are omitted.
+Invalid parameters return 400, missing or rejected credentials 401, an ineligible owned
+account 403, and foreign or absent resources 404. Summary requests above 1000 positions
+return 422 instead of a truncated total. Identity, account or inventory outages and
+inconsistent authorization snapshots fail closed with 503.
+
+Example position
+
+```json
+{
+  "accountId": 1, "instrumentId": 1, "symbol": "TCS",
+  "totalQuantity": 2.5000, "blockedQuantity": 1.0000, "availableQuantity": 1.5000,
+  "averagePrice": 10.0000, "investedCost": 25.00000000,
+  "currentPrice": 12.5000, "simulatedMarketValue": 31.25000000,
+  "unrealizedPnL": 6.25000000, "unrealizedPnLPercentage": 25.0000,
+  "quoteStatus": "AVAILABLE", "priceSource": "SIMULATED"
+}
+```
+
+Example combined summary with a second, unpriced position
+
+```json
+{
+  "accountId": null, "distinctInstrumentCount": 2, "positionCount": 2,
+  "valuedPositionCount": 1, "investedCost": 41.00000000,
+  "valuedInvestedCost": 25.00000000, "unvaluedInvestedCost": 16.00000000,
+  "simulatedMarketValue": null, "unrealizedPnL": null,
+  "unrealizedPnLPercentage": null, "valuationStatus": "PARTIAL",
+  "priceSource": "SIMULATED"
+}
+```
+
+### Snapshot and valuation rules
+
+Grant Portfolio SELECT on accounts (id, user_id, account_type, status) and instruments
+(id, symbol, status) in the shared schema. Two nonlocking queries recheck ownership
+and eligibility and load holdings with reference symbols in a read-only REPEATABLE READ
+transaction. Account IDs use the primary key. The existing unique index covers account
+and instrument. There is no second ledger, Redis portfolio cache or pending trade projection.
+A committed inventory transfer becomes visible even if later settlement steps are pending.
+
+After transaction completion, up to eight workers call Market Data GET
+/api/v1/market/quotes/{symbol} once per distinct active instrument. The shared queue
+holds 128 tasks. Timeout, overload, inactive status, missing or invalid quotes and
+symbol mismatches leave affected positions UNAVAILABLE with null price and valuation.
+The batch deadline is three seconds. No retries. Observations can differ in time.
+Simulated prices may be cached by Market Data (default five seconds) and the underlying
+simulation itself may be older. No globally atomic or live price snapshot is implied.
+
+Available units equal total less blocked. All owned units contribute to invested cost
+(total times stored average acquisition price) and value (total times price). BigDecimal
+products retain eight places without a 19-digit result cap. P&L equals value less cost.
+Use decimal-aware JSON clients. Percentage is 100 times P&L divided by invested cost,
+rounded HALF_UP to four places, or null at zero cost. Summary percentages use totals.
+Empty portfolios are COMPLETE with zero sums. Any unpriced position makes the summary
+PARTIAL, even at zero cost. Fees, tax and realized gains are outside this calculation.
+
+Monitor portfolio.read by fixed route, portfolio.holdings.query, portfolio.valuation,
+portfolio.partial, portfolio.quote.failure, portfolio.authorization.failure and
+portfolio.read.failure. Health exposure is unchanged.
