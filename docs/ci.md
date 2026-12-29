@@ -12,12 +12,16 @@ the latest head and base before approving. Cancelled runs are not passing eviden
 ## Execution and cost
 
 One runner reuses Maven dependencies and the same six packaged jars for all
-recovery tests. Only the Maven repository is cached. Each project runs from its
+recovery tests. Maven and npm dependency caches are enabled. Each project runs from its
 own directory with the neighboring User Service migrations available. Keep all
 seven projects in one checkout. Use Temurin 21, the Maven 3.9.16 wrappers via
 `sh mvnw`, Python 3 with PyYAML for policy tests, Bash and Docker with a local
-Linux daemon. No application databases, Kafka, Redis, Compose stack or repository
-credentials are needed. The clean build and recovery steps each have 30 minutes
+Linux daemon and Compose 2.24+. No pre-existing databases, Kafka, Redis, Compose
+stack or repository credentials are needed. All runs also exercise the
+[local launcher](local-development.md) with disposable infrastructure. The
+launcher step has a 20-minute timeout and runs policy tests plus demo and full
+financial scenarios. Coverage.py measures Python statement and branch coverage
+together for stack.py and config.py independently of Java and frontend metrics. The clean build and recovery steps each have 30 minutes
 within a 65-minute job. During development run focused tests, then use successful
 CI on the unchanged revision for final review.
 
