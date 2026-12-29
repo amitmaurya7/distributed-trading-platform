@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -36,8 +37,9 @@ public class InstrumentController {
     }
 
     @GetMapping("/instruments/{id}")
-    public InstrumentResponse byId(@PathVariable @Positive long id) {
-        return instruments.byId(id);
+    public InstrumentResponse byId(@PathVariable @Positive long id,
+                                   @RequestHeader(value = "Cache-Control", defaultValue = "") String control) {
+        return "no-cache".equalsIgnoreCase(control) ? instruments.freshById(id) : instruments.byId(id);
     }
 
     @GetMapping("/instruments/symbol/{symbol}")

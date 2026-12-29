@@ -43,6 +43,7 @@ class PlacementClientTest {
     private volatile String response = "{}";
     private volatile int status = 200;
     private volatile String auth;
+    private volatile String cacheControl;
     private final AtomicInteger calls = new AtomicInteger();
 
     @BeforeEach
@@ -51,6 +52,7 @@ class PlacementClientTest {
         server.createContext("/", exchange -> {
             try (exchange) {
                 calls.incrementAndGet();
+                cacheControl = exchange.getRequestHeaders().getFirst("Cache-Control");
                 auth = exchange.getRequestHeaders().getFirst("Authorization");
                 exchange.getRequestBody().readAllBytes();
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -74,6 +76,7 @@ class PlacementClientTest {
     void activeStockDoesNotNeedQuoteOrCredentials() {
         response = "{\"id\":2,\"status\":\"ACTIVE\",\"instrumentType\":\"STOCK\",\"currentPrice\":null}";
         client.validateStock(2);
+        assertThat(cacheControl).isEqualTo("no-cache");
         assertThat(auth).isNull();
         response = "{\"reference\":\"" + order.reference() + "\",\"state\":\"HELD\"}";
         assertThat(client.send(order, RESERVE)).isEqualTo(PlacementClient.Result.HELD);

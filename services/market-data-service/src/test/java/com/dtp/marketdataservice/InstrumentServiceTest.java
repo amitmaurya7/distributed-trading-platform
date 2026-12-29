@@ -6,6 +6,7 @@ import com.dtp.marketdataservice.enums.InstrumentType;
 import com.dtp.marketdataservice.exception.InstrumentNotFoundException;
 import com.dtp.marketdataservice.repository.InstrumentRepository;
 import com.dtp.marketdataservice.service.InstrumentService;
+import com.dtp.marketdataservice.service.MarketCache;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,8 +20,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class InstrumentServiceTest {
+    private static MarketCache disabledCache() {
+        var cache = mock(MarketCache.class);
+        when(cache.lookup(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenAnswer(call ->
+                call.getArgument(2, java.util.function.Supplier.class).get());
+        return cache;
+    }
     private final InstrumentRepository repository = mock(InstrumentRepository.class);
-    private final InstrumentService service = new InstrumentService(repository);
+    private final InstrumentService service = new InstrumentService(repository, disabledCache());
 
     @Test
     void normalizesLookupAndPreservesStoredSymbol() {

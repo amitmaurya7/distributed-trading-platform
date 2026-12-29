@@ -10,17 +10,17 @@ import com.dtp.marketdataservice.exception.InstrumentNotFoundException;
 import com.dtp.marketdataservice.repository.InstrumentRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Locale;
 
 @Service
-@Transactional(readOnly = true)
 public class InstrumentService {
     private final InstrumentRepository instruments;
+    private final MarketCache cache;
 
-    public InstrumentService(InstrumentRepository instruments) {
+    public InstrumentService(InstrumentRepository instruments, MarketCache cache) {
         this.instruments = instruments;
+        this.cache = cache;
     }
 
     public InstrumentPage list(int page, int size, String search, InstrumentType type, InstrumentStatus status) {
@@ -29,20 +29,28 @@ public class InstrumentService {
     }
 
     public InstrumentResponse byId(long id) {
+        return cache.lookup("instrument:id:" + id, InstrumentResponse.class, () -> freshById(id));
+    }
+
+    public InstrumentResponse freshById(long id) {
         return instruments.findById(id).map(InstrumentResponse::from)
                 .orElseThrow(InstrumentNotFoundException::new);
     }
 
     public InstrumentResponse bySymbol(String symbol) {
-        return InstrumentResponse.from(resolve(symbol));
+        String key = symbol.toUpperCase(Locale.ROOT);
+        return cache.lookup("instrument:symbol:" + key, InstrumentResponse.class,
+                () -> InstrumentResponse.from(resolve(key)));
     }
 
     public MarketQuoteResponse quote(String symbol) {
-        return MarketQuoteResponse.from(resolve(symbol));
+        String key = symbol.toUpperCase(Locale.ROOT);
+        return cache.lookup("quote:symbol:" + key, MarketQuoteResponse.class,
+                () -> MarketQuoteResponse.from(resolve(key)));
     }
 
     private Instrument resolve(String symbol) {
-        var matches = instruments.findTop2BySymbolIgnoreCase(symbol.toUpperCase(Locale.ROOT));
+        var matches = instruments.findTop2BySymbolIgnoreCase(symbol);
         if (matches.isEmpty()) {
             throw new InstrumentNotFoundException();
         }
