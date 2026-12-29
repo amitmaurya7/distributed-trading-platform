@@ -27,6 +27,7 @@ public class PlacementRecovery {
                 service.advance(placement, placement.state() == State.RELEASING ? Action.RELEASE : Action.RESOLVE);
             } catch (RuntimeException failure) {
                 log.warn("Order placement {} awaiting recovery ({})", placement.reference(), failure.getClass().getName());
+                io.micrometer.core.instrument.Metrics.counter("dtp.recovery", "outcome", "placement_failure").increment();
             }
         }
     }

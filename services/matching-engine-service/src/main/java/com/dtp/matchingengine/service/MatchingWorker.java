@@ -41,10 +41,12 @@ public class MatchingWorker {
                 trades.record(claim);
                 log.info("event=trade_recorded buy={} sell={}", claim.buy(), claim.sell());
                 orders.confirm(claim.executionId());
+                io.micrometer.core.instrument.Metrics.counter("dtp.matching", "outcome", "confirmed", "phase", phase).increment();
                 log.info("event=execution_confirmed buy={} sell={}", claim.buy(), claim.sell());
             }
         } catch (RuntimeException failure) {
             log.warn("event=matching_failed phase={} type={}", phase, failure.getClass().getSimpleName());
+            io.micrometer.core.instrument.Metrics.counter("dtp.matching", "outcome", "failure", "phase", phase).increment();
         }
     }
 }

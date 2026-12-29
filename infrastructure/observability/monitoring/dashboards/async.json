@@ -1,0 +1,162 @@
+{
+  "uid": "dtp-async",
+  "title": "DTP · Kafka and asynchronous processing",
+  "tags": [
+    "dtp"
+  ],
+  "schemaVersion": 39,
+  "refresh": "15s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "id": 1,
+      "title": "Outbox waiting · includes disabled publisher",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dtp_workflow_outbox"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 2,
+      "title": "Oldest pending event · seconds",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dtp_workflow_outbox_age"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 3,
+      "title": "Publication outcomes · optional",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(dtp_publication_total[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 4,
+      "title": "Consumer outcomes · optional",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(audit_records_total[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 5,
+      "title": "Retries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(audit_records_total{outcome=\"retry\"}[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 6,
+      "title": "Dead letters",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(audit_records_total{outcome=~\"dlq_.*\"}[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 7,
+      "title": "Assigned partition lag by worker",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "audit_lag"
+        }
+      ]
+    }
+  ]
+}

@@ -24,7 +24,7 @@ def customer():
     return token, account["id"]
 
 
-def exercise(local, full):
+def exercise(local, full, observe=False):
     assert local.disposable and local.status()
     assert (stack.ENGINE in local.inventory()) == full
     buyer, cash = customer()
@@ -64,6 +64,9 @@ def exercise(local, full):
     call(path + "/cancel", 200, token=buyer)
     balance = call(wallet, 200, token=buyer)
     assert balance["blockedBalance"] == 0 and balance["availableBalance"] == (900 if full else 1000)
+    if observe:
+        from telemetry_smoke import verify
+        verify(local, full, buyer, wallet, call)
     print("Partial settlement and residual release passed" if full else "Pending BUY and cancellation passed")
 
 
@@ -71,12 +74,13 @@ def main():
     os.umask(0o077)
     if not __debug__:
         raise RuntimeError("Assertions required")
+    observe = "--observability" in sys.argv
     with tempfile.TemporaryDirectory(prefix=".dtp-test-", dir=ROOT) as directory:
         local = stack.Stack(Path(directory), disposable=True)
         for full in (False, True):
-            local.start(full, seed=True)
+            local.start(full, seed=True, observability=observe)
             try:
-                exercise(local, full)
+                exercise(local, full, observe)
             finally:
                 local.stop()
             assert not local.inventory()

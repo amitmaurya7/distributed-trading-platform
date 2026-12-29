@@ -1,0 +1,225 @@
+{
+  "uid": "dtp-trading",
+  "title": "DTP · Trading operations",
+  "tags": [
+    "dtp"
+  ],
+  "schemaVersion": 39,
+  "refresh": "15s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "id": 1,
+      "title": "Order POST outcomes",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(http_response_status_code)(increase(http_server_request_duration_seconds_count{service=\"order-service\",http_route=\"/api/v1/orders\",http_request_method=\"POST\"}[5m]))"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 2,
+      "title": "Reservations · responses",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(dtp_reservation_total[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 3,
+      "title": "Pending operations",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{__name__=~\"dtp_workflow_(reserving|releasing|cancelling|claims)\"}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 4,
+      "title": "Placement and cancellation recovery failures",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(dtp_recovery_total[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 5,
+      "title": "Matching attempts by outcome",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(dtp_matching_total[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 6,
+      "title": "Pending settlement",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dtp_workflow_settlements"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 7,
+      "title": "Oldest pending · seconds",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dtp_workflow_settlement_age"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 8,
+      "title": "Settlement steps and retries",
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(dtp_settlement_total[5m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 9,
+      "title": "Reconciliation paused",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{__name__=~\"dtp_workflow_(paused|cancel_paused)\"}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 10,
+      "title": "Quote failures and partial valuations",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dtp-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{__name__=~\"portfolio_(partial|quote_failure)_total\"}"
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 """Local DTP lifecycle. Docker owns process handles, health and log rotation."""
 import argparse
+import monitoring
 import fcntl
 import json
 import os
@@ -15,7 +16,7 @@ from urllib.request import build_opener, ProxyHandler
 from config import ROOT, INFRA, PORTS, build, compose, credentials, prerequisites, run
 
 ENGINE = "matching-engine-service"
-NAMES = [*INFRA, *PORTS, "frontend"]
+NAMES = [*INFRA, *monitoring.UI, *PORTS, "frontend"]
 HTTP = build_opener(ProxyHandler({}))
 
 
@@ -30,8 +31,8 @@ def probe():
             raise RuntimeError("Dashboard unavailable")
 
 
-def ports_free():
-    for port in (8080, 5173):
+def ports_free(extra=()):
+    for port in (8080, 5173, *extra):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -70,6 +71,8 @@ class Stack:
             owner, name, status, *health = run("docker", "inspect", "--format", fmt, ident).split()
             if owner != self.project or name not in NAMES or name in rows:
                 raise RuntimeError("Foreign or ambiguous Docker project. Refusing changes.")
+            if name in monitoring.UI and status == "running":
+                health = ["healthy" if monitoring.healthy(name, json.loads(self.file.read_text())) else "unhealthy"]
             rows[name] = (ident, "STOPPED" if status != "running" else
                           "RUNNING" if health == ["healthy"] else "UNHEALTHY")
         return rows
@@ -78,16 +81,20 @@ class Stack:
         return self.dc("exec", "-T", "postgres", "psql", "-U", "dtp", "-d", "dtp", "-Atq",
                        "-v", "ON_ERROR_STOP=1", input=statement)
 
-    def status(self):
+    def status(self, require_monitoring=True):
         rows = self.inventory()
-        full = self.file.exists() and ENGINE in json.loads(self.file.read_text())["services"]
+        configured = json.loads(self.file.read_text())["services"] if self.file.exists() else {}
+        full = ENGINE in configured
         ok = True
         for name in NAMES:
+            if name in monitoring.UI and name not in rows and name not in configured:
+                continue
             status = rows.get(name, (None, "STOPPED"))[1]
             if name == ENGINE and not full:
                 status = "DISABLED"
             print(name, status)
-            ok &= status in ("RUNNING", "DISABLED")
+            if name not in monitoring.UI or require_monitoring:
+                ok &= status in ("RUNNING", "DISABLED")
         if ok:
             probe()
         return ok
@@ -113,6 +120,10 @@ class Stack:
             print(name)
             # Allowlist diagnostics rather than attempting to recognize every kind of PII.
             for line in run("docker", "logs", "--tail", "300", ident).splitlines():
+                if line.startswith('{"timestamp":'):
+                    record = json.loads(line)
+                    if re.fullmatch("[a-f0-9]{32}",record.get("trace_id","")) and re.fullmatch("SERVER [a-z-]+",record.get("operation","")):
+                        print(name, record["operation"], record["trace_id"])
                 match = re.search(r'\bat [\w.$]+\([\w.]+\.java:\d+\)|\b[\w.$]+(?:Exception|Error)\b|Started \w+Application in [\d.]+ seconds|ready in \d+ ms|database system is ready to accept connections', line)
                 if match:
                     print(match[0])
@@ -125,24 +136,43 @@ class Stack:
             self.logs("all")
             raise RuntimeError(f"Startup failed at {names}. Check Docker images, resources, credentials and health.") from None
 
-    def start(self, full=False, seed=False, resume=False):
+    def start(self, full=False, seed=False, resume=False, observability=False):
         arch = prerequisites()
-        if self.inventory():
-            if self.status() and full == (ENGINE in self.inventory()) and not seed:
+        existing = self.inventory()
+        if existing:
+            if (self.status() and full == (ENGINE in existing)
+                    and observability == ("tempo" in existing) and not seed):
                 print("Already running")
                 return
             raise RuntimeError("Use stop.sh before changing modes, seeding or repairing an existing stack")
-        ports_free()
+        ports_free(monitoring.ports().values() if observability else ())
         keyfile = self.state / "credentials"
         if self.file.exists() and not keyfile.exists():
             raise RuntimeError("Restore missing credentials before restarting")
         data = credentials(keyfile)
         cfg = compose(self.state, self.project, data, full, self.disposable)
         build(self.state, arch, [name for name in PORTS if name in cfg["services"]])
+        if observability:
+            monitoring.prepare(self.state)
+            monitoring.configure(cfg, self.state, full, events=full and self.disposable)
         self.file.write_text(json.dumps(cfg))
         try:
             self.up("postgres", "redis", "zookeeper")
             self.up("kafka")
+            if observability:
+                try:
+                    self.up(*monitoring.UI)
+                    monitoring.wait_ready(cfg)
+                except RuntimeError:
+                    # The smoke suite requires telemetry. Developers can still use the core.
+                    if self.disposable:
+                        raise
+                    print("Monitoring degraded. Inspect status.sh and Docker. Continuing core startup.")
+                if full and self.disposable:
+                    for topic in ("orders", "trades", "orders.dlq", "trades.dlq"):
+                        self.dc("exec", "-T", "kafka", "kafka-topics", "--bootstrap-server", "localhost:9092",
+                                "--create", "--if-not-exists", "--topic", f"dtp.{topic}.v1",
+                                "--partitions", "1", "--replication-factor", "1")
             self.up("user-service")
             if self.sql("select count(*) from flyway_schema_history where success and version='13'") != "1":
                 raise RuntimeError("Check User Service Flyway migrations")
@@ -162,9 +192,12 @@ class Stack:
             if full:
                 self.up(ENGINE)
             self.up("frontend")
-            if not self.status():
+            if not self.status(require_monitoring=self.disposable):
                 raise RuntimeError("Unhealthy stack")
             print("Dashboard http://localhost:5173   Gateway http://localhost:8080")
+            if observability:
+                for name, port in monitoring.ports().items():
+                    print(name, f"http://127.0.0.1:{port}")
         except BaseException:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -177,6 +210,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start")
     start.add_argument("--mode", choices=["demo", "full"], default="demo")
+    start.add_argument("--observability", action="store_true")
     start.add_argument("--seed", action="store_true")
     start.add_argument("--resume", action="store_true")
     commands.add_parser("stop")
@@ -192,7 +226,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         stack = Stack(state)
         if args.command == "start":
-            stack.start(args.mode == "full", args.seed, args.resume)
+            stack.start(args.mode == "full", args.seed, args.resume, args.observability)
         elif args.command == "stop":
             stack.stop()
         elif args.command == "logs":

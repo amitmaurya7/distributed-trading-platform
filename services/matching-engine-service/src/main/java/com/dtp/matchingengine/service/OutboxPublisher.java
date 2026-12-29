@@ -75,6 +75,7 @@ class OutboxPublisher {
         } catch (RuntimeException unavailable) {
             // An uncertain DB update must leave the lease recoverable.
             log.warn("event=outbox_storage_unavailable");
+            io.micrometer.core.instrument.Metrics.counter("dtp.publication", "outcome", "storage_failure").increment();
         }
     }
 
@@ -92,17 +93,20 @@ class OutboxPublisher {
             return;
         }
         store.complete(event,"PUBLISHED",null,0);
+        io.micrometer.core.instrument.Metrics.counter("dtp.publication", "outcome", "published").increment();
     }
 
     private void failed(OutboxStore.Event event, Throwable cause) {
         if (cause instanceof SerializationException || cause instanceof RecordTooLargeException) {
             store.complete(event,"QUARANTINED","INVALID_RECORD",0);
             log.error("event=outbox_quarantined id={}",event.id());
+            io.micrometer.core.instrument.Metrics.counter("dtp.publication", "outcome", "quarantined").increment();
         } else {
             long cap = Math.min(maximum,initial << Math.min(20,event.attempt()-1));
             long delay = ThreadLocalRandom.current().nextLong(cap/2,cap+1);
             store.complete(event,"PENDING","SEND_UNCERTAIN",delay);
             log.warn("event=outbox_retry id={} attempt={}",event.id(),event.attempt());
+            io.micrometer.core.instrument.Metrics.counter("dtp.publication", "outcome", "retry").increment();
         }
     }
 

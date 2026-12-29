@@ -70,6 +70,7 @@ public class OrderService {
 
     Placement advance(Placement p, Action action) {
         Result result = p.request().sell() ? shares.send(p, action) : client.send(p, action);
+        io.micrometer.core.instrument.Metrics.counter("dtp.reservation", "outcome", "response", "operation", action.name(), "state", result.name()).increment();
         if (action == Action.RELEASE) {
             if (result == Result.HELD || result == Result.UNKNOWN) {
                 throw PlacementException.uncertain();

@@ -1,0 +1,102 @@
+groups:
+  - name: dtp
+    rules:
+      - alert: ServiceDown
+        expr: 'up{job="dtp"} == 0'
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          description: An expected scrape failed
+          action: Check the container and private listener
+          runbook: docs/observability-runbooks.md#service
+      - alert: GatewayErrors
+        expr: 'sum(rate(gateway_requests_seconds_count{status="5xx"}[5m])) / sum(rate(gateway_requests_seconds_count[5m])) > 0.05 and sum(rate(gateway_requests_seconds_count[5m])) > 0.1'
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          description: Gateway 5xx ratio exceeds 5%
+          action: Check upstream health and timeouts
+          runbook: docs/observability-runbooks.md#service
+      - alert: SlowRequests
+        expr: 'histogram_quantile(0.95, sum by (le,service)(rate(http_server_request_duration_seconds_bucket[5m]))) > 2'
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          description: HTTP p95 exceeds two seconds
+          action: Inspect trace waterfalls and pool utilization
+          runbook: docs/observability-runbooks.md#service
+      - alert: PoolExhaustion
+        expr: 'hikaricp_connections_active / hikaricp_connections_max > 0.9'
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          description: Over 90% of pool slots occupied
+          action: Inspect PostgreSQL wait events
+          runbook: docs/observability-runbooks.md#database
+      - alert: HeapPressure
+        expr: 'sum by(service)(jvm_memory_used_bytes{area="heap"}) / sum by(service)(jvm_memory_max_bytes{area="heap"} > 0) > 0.9'
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          description: Heap above 90%
+          action: Inspect GC and container limits
+          runbook: docs/observability-runbooks.md#service
+      - alert: SamplerStale
+        expr: 'time() - dtp_workflow_sampled > 90 or absent(dtp_workflow_sampled)'
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          description: Workflow snapshot is stale
+          action: Check sampling errors and database connectivity
+          runbook: docs/observability-runbooks.md#database
+      - alert: StalledRecovery
+        expr: 'dtp_workflow_overdue > 0 or dtp_workflow_cancel_paused > 0'
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          description: Financial recovery stalled
+          action: Review holds and cancellation evidence
+          runbook: docs/observability-runbooks.md#reservation
+      - alert: StaleSettlement
+        expr: 'dtp_workflow_settlement_age{mode="full"} > 120 or dtp_workflow_paused{mode="full"} > 0'
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          description: Pending settlement needs attention
+          action: Inspect immutable step receipts
+          runbook: docs/observability-runbooks.md#settlement
+      - alert: StuckClaims
+        expr: 'dtp_workflow_claims_overdue{mode="full"} > 0'
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          description: Claim recovery deadlines missed
+          action: Check matching recovery and confirmations
+          runbook: docs/observability-runbooks.md#matching
+      - alert: OutboxGrowth
+        expr: 'delta(dtp_workflow_outbox{events="on"}[10m]) > 100'
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          description: Outbox grew by more than 100
+          action: Inspect broker acknowledgement failures
+          runbook: docs/observability-runbooks.md#kafka
+      - alert: AuditDelivery
+        expr: 'sum(increase(audit_records_total{outcome=~"dlq_.*|database_failure|exhausted"}[10m])) > 0 or sum(increase(dtp_publication_total{outcome=~"retry|quarantined|storage_failure"}[10m])) > 0'
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          description: Delivery failures or dead letters observed
+          action: Inspect consumer health and DLQ metadata
+          runbook: docs/observability-runbooks.md#kafka

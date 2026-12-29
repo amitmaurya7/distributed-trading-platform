@@ -1,0 +1,41 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="dtp",service="order-service"}'
+        values: '0x12'
+      - series: 'dtp_workflow_settlement_age{mode="demo"}'
+        values: '500x12'
+      - series: 'dtp_workflow_claims_overdue{mode="demo"}'
+        values: '2x24'
+      - series: 'dtp_workflow_settlement_age{mode="full"}'
+        values: '300x12'
+      - series: 'dtp_workflow_outbox{events="off"}'
+        values: '0+200x24'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: dtp, service: order-service}
+            exp_annotations:
+              description: An expected scrape failed
+              action: Check the container and private listener
+              runbook: docs/observability-runbooks.md#service
+      - eval_time: 3m
+        alertname: StaleSettlement
+        exp_alerts:
+          - exp_labels: {mode: full, severity: critical}
+            exp_annotations:
+              description: Pending settlement needs attention
+              action: Inspect immutable step receipts
+              runbook: docs/observability-runbooks.md#settlement
+      - eval_time: 6m
+        alertname: StuckClaims
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: OutboxGrowth
+        exp_alerts: []
