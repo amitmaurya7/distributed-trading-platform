@@ -13,7 +13,12 @@ BASELINE = {
     "order": (122, 97, 98),
     "matching-engine": (15, 97, 96),
     "portfolio": (29, 94, 99),
+    "api-gateway": (30, 90, 90),
 }
+
+
+def module_path(service):
+    return Path("services") / (service if service == "api-gateway" else f"{service}-service")
 
 
 def require(condition, message):
@@ -44,7 +49,7 @@ def diagnostics(service, log):
         if marker in raw:
             stage = name
     lines = [f"{service} failed during {stage}"]
-    for path in Path(f"services/{service}-service/target").glob("*-reports/TEST-*.xml"):
+    for path in (module_path(service) / "target").glob("*-reports/TEST-*.xml"):
         root = ET.parse(path).getroot()
         if re.fullmatch(r"TEST-[\w.$-]+\.xml", path.name):
             lines.append(path.name + " " + " ".join(
@@ -92,7 +97,7 @@ def report(base):
     totals = [0] * 5
     touched = [0] * 4
     for service, (minimum, lines, branches) in BASELINE.items():
-        module = Path(f"services/{service}-service")
+        module = module_path(service)
         target = module / "target"
         count = tests(target)
         require(count >= minimum, f"{service} discovered {count}, expected at least {minimum}")

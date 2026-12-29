@@ -49,10 +49,10 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: |
-            services/*-service/pom.xml
-            services/*-service/.mvn/wrapper/maven-wrapper.properties
+            services/*/pom.xml
+            services/*/.mvn/wrapper/maven-wrapper.properties
 
-      - name: Clean verify all six services with PostgreSQL 16
+      - name: Clean verify all seven services with PostgreSQL 16
         timeout-minutes: 30
         env:
           JAVA_TOOL_OPTIONS: -XX:TieredStopAtLevel=1

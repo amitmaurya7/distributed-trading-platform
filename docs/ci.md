@@ -14,7 +14,7 @@ the latest head and base before approving. Cancelled runs are not passing eviden
 One runner reuses Maven dependencies and the same six packaged jars for all
 recovery tests. Only the Maven repository is cached. Each project runs from its
 own directory with the neighboring User Service migrations available. Keep all
-six projects in one checkout. Use Temurin 21, the Maven 3.9.16 wrappers via
+seven projects in one checkout. Use Temurin 21, the Maven 3.9.16 wrappers via
 `sh mvnw`, Python 3 with PyYAML for policy tests, Bash and Docker with a local
 Linux daemon. No application databases, Kafka, Redis, Compose stack or repository
 credentials are needed. The clean build and recovery steps each have 30 minutes
@@ -23,7 +23,7 @@ CI on the unchanged revision for final review.
 
 | Classification | Detection | Required verification |
 | --- | --- | --- |
-| LOW | Documentation and license allowlist | Policy, six clean builds and coverage |
+| LOW | Documentation and license allowlist | Policy, seven clean builds and coverage |
 | MEDIUM | Independent market data response DTOs | Same as LOW |
 | HIGH | Everything else, including unknown paths, service integration, financial code, migrations, security, tests, workflows and tooling | All above plus all four recovery suites |
 
@@ -63,7 +63,8 @@ Investigate any decrease before accepting it.
 | Order | 122 | 97 | 98 |
 | Matching engine | 15 | 97 | 96 |
 | Portfolio | 29 | 94 | 99 |
-| Weighted aggregate | 390 | 95 | 97 |
+| API Gateway | 30 | 90 | 90 |
+| Weighted aggregate | 420 | 95 | 97 |
 
 On push and PR events the gate intersects zero-context Git additions with each
 JaCoCo source line in production Java. Both executable line and branch ratios
