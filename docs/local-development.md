@@ -80,3 +80,7 @@ After review, stop demo, then explicitly use `./scripts/dev/start.sh --mode full
 ## Verification
 
 Stop the local stack before testing. Run `python3 -B -m unittest discover -s scripts/dev` for policy tests and `python3 -B scripts/dev/smoke.py` for both disposable scenarios. The latter exercises real gateway registration, funding, pending cancellation, partial settlement and residual release. CI measures Python branch-aware coverage separately from JaCoCo. Browser regression and four financial recovery suites remain independent checks.
+
+## Optional monitoring
+
+Use `./scripts/dev/start.sh --observability --seed` for six demo targets or add `--mode full` for seven. See [observability](observability.md) for loopback ports, memory and storage requirements, alert evaluation, security and troubleshooting. The optional profile retains telemetry separately from the PostgreSQL volume.

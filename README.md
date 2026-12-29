@@ -16,6 +16,8 @@ With JDK 21, Node from `frontend/.nvmrc`, npm 11, Python 3.10+ and Docker Engine
 Seeding is optional. Demo orders remain pending until cancelled or matched in full mode.
 See [local development](docs/local-development.md) for prerequisites, persistence, logs, IDE use and worker activation.
 
+For local metrics, traces, dashboards and alerts, see [observability](docs/observability.md) and the [operator runbooks](docs/observability-runbooks.md).
+
 ## Overview
 
 Distributed Trading Platform is a microservices-based trading application designed to simulate real-world order processing, trade execution, portfolio management, and market data handling using modern distributed system principles.

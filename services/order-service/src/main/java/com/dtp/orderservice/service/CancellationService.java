@@ -87,6 +87,7 @@ public class CancellationService {
                 advance(target);
             } catch (RuntimeException failure) {
                 log.warn("Cancellation pending for order {} ({})", target.id(), failure.getClass().getName());
+                io.micrometer.core.instrument.Metrics.counter("dtp.recovery", "outcome", "cancellation_failure").increment();
             }
         }
     }

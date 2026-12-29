@@ -1,0 +1,29 @@
+server:
+  http_listen_port: 3200
+  grpc_listen_address: 127.0.0.1
+  log_level: warn
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 127.0.0.1:4318
+ingester:
+  max_block_duration: 5m
+compactor:
+  compaction:
+    block_retention: 24h
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /data/wal
+    local:
+      path: /data/blocks
+overrides:
+  defaults:
+    ingestion:
+      rate_limit_bytes: 262144
+      burst_size_bytes: 524288
+    global:
+      max_bytes_per_trace: 1048576

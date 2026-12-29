@@ -168,7 +168,8 @@ final class EdgeFilter implements WebFilter {
                 .timeout(Duration.ofMillis(settings.timeoutMs()))
                 .onErrorResume(DataBufferLimitException.class, failure -> error(exchange, 413))
                 .onErrorResume(failure -> {
-                    meters.counter("gateway.failure", "group", route.target()).increment();
+                    meters.counter("gateway.failure", "group", route.target(), "outcome",
+                            failure instanceof TimeoutException ? "timeout" : "upstream").increment();
                     if (exchange.getResponse().isCommitted()) return Mono.error(failure);
                     return error(exchange, failure instanceof TimeoutException ? 504 : 502);
                 })

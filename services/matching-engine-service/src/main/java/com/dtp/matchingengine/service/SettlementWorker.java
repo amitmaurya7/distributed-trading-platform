@@ -82,6 +82,7 @@ public class SettlementWorker {
             }
         } catch (RuntimeException failure) {
             log.warn("event=settlement_retry type={}", failure.getClass().getSimpleName());
+            io.micrometer.core.instrument.Metrics.counter("dtp.settlement", "outcome", "retry").increment();
         }
     }
 
@@ -111,6 +112,7 @@ public class SettlementWorker {
                 pause(lease);
                 return;
             }
+            io.micrometer.core.instrument.Metrics.counter("dtp.settlement", "outcome", "receipt").increment();
             db.update("""
                     update settlements set retry_at=now(),attempts=0
                     where execution_id=? and attempts=? and retry_at is not null
@@ -123,5 +125,6 @@ public class SettlementWorker {
     private void pause(Lease lease) {
         db.update("update settlements set retry_at=null where execution_id=? and attempts=?", lease.id(), lease.attempt());
         log.error("event=settlement_reconciliation_required execution={}", lease.id());
+        io.micrometer.core.instrument.Metrics.counter("dtp.settlement", "outcome", "paused").increment();
     }
 }
