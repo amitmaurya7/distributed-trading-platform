@@ -6,11 +6,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 plugin=org.jacoco:jacoco-maven-plugin:0.8.13
 docker info --format 'Docker {{.ServerVersion}}'
-for service in user account market-data order matching-engine portfolio; do
-    echo "::group::Verify $service-service"
-    trap 'echo "::error::$service-service verification failed"; python3 scripts/ci/report.py failure "$service" "$tmp/build"; exit 1' ERR
+for service in user account market-data order matching-engine portfolio api-gateway; do
+    module="$service-service"
+    if [[ "$service" == api-gateway ]]; then module="$service"; fi
+    echo "::group::Verify $module"
+    trap 'echo "::error::$module verification failed"; python3 scripts/ci/report.py failure "$service" "$tmp/build"; exit 1' ERR
     (
-        cd "services/$service-service"
+        cd "services/$module"
         sh mvnw -v >"$tmp/version"
         grep '^Apache Maven ' "$tmp/version"
         grep '^Java version: 21[.,]' "$tmp/version"
