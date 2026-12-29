@@ -92,6 +92,18 @@ jobs:
         timeout-minutes: 30
         run: bash scripts/ci/recover.sh
 
+      - name: Exercise local launcher in demo and full modes
+        timeout-minutes: 20
+        run: |
+          python3 -m venv "$RUNNER_TEMP/launcher-tests"
+          source "$RUNNER_TEMP/launcher-tests/bin/activate"
+          python -m pip install coverage==7.13.4
+          export COVERAGE_FILE="$RUNNER_TEMP/launcher.coverage"
+          for script in scripts/dev/*.sh; do sh -n "$script"; done
+          python -B -m coverage run --branch --source=scripts/dev -m unittest discover -s scripts/dev
+          python -B -m coverage run --append --branch --source=scripts/dev scripts/dev/smoke.py
+          python -B -m coverage report --include='scripts/dev/config.py,scripts/dev/stack.py' --fail-under=90
+
       - name: Upload sanitized test diagnostics
         if: failure() && hashFiles('diagnostics/tests.txt') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
