@@ -67,3 +67,62 @@ sibling User Service migrations against PostgreSQL 16 Testcontainers.
 The catalog query pages results in PostgreSQL without association fetches. Case folding
 and substring matching can require scans. Measure representative workloads before adding
 an upper(symbol) expression index or trigram search indexes through the schema owner.
+
+## Optional Redis cache
+
+Deploy the Order Service client change to **every** caller replica before enabling caching.
+Preserve its single `Cache-Control: no-cache` header through proxies on instrument ID
+requests. This explicitly selects the existing PostgreSQL lookup even during a concurrent
+cache fill. Keep caching disabled during mixed-version rollout or before rolling back
+the client. No order, reservation, matching or settlement decision may rely on a cached
+response. Public details can show a previous ACTIVE status or a previous price until expiry.
+For immediate visibility of external changes, disable caching across all replicas before
+the change and select a fresh namespace before re-enabling.
+
+| Setting | Default | Bounds |
+| --- | --- | --- |
+| MARKET_CACHE_ENABLED | false | opt in |
+| MARKET_CACHE_VERSION | v1 | v followed by 1–6 digits, no leading zero |
+| MARKET_CACHE_QUOTE_SECONDS | 5 | 1–30 |
+| MARKET_CACHE_INSTRUMENT_SECONDS | 300 | 1–900 |
+| MARKET_CACHE_CONNECT_MS | 200 | 10–1000 |
+| MARKET_CACHE_OPERATION_MS | 100 | 10–500 |
+| REDIS_HOST / REDIS_PORT | localhost / 6379 | standalone Redis |
+| REDIS_TLS | false | enable outside isolated development |
+| REDIS_USERNAME / REDIS_PASSWORD | default / empty | inject via secrets |
+
+Market Data exclusively owns these keys, with the configured version in place of v1.
+
+- `dtp:market:v1:instrument:id:<positive long>`
+- `dtp:market:v1:instrument:symbol:<uppercase symbol>`
+- `dtp:market:v1:quote:symbol:<uppercase symbol>`
+
+The controller bounds symbols to 30 ASCII characters. Each key is filled independently.
+Paginated search stays in PostgreSQL because arbitrary combinations of filters can generate
+many keys. Missing, ambiguous and failed lookups are never stored. A successful UNAVAILABLE
+quote is a valid response. Typed JSON preserves decimal prices and public enums. A checksum
+binds the response to its key and expiry to detect damaged or swapped values. It cannot
+authenticate an untrusted Redis writer. Use isolated namespaces per environment, TLS,
+server certificate verification and ACLs restricted to the application prefix and required
+connection, GET and SET operations. Configure memory limits and eviction on the server.
+
+There is no application-controlled instrument writer. External SQL changes converge by
+fixed expiry from the start of the database read. Reads do not extend TTL. The embedded
+deadline also bounds delayed fills. Synchronize replica clocks. Separate entries may reflect
+different snapshots. SIMULATED prices may themselves be old indefinitely. Shorter cache
+lifetimes do not create live prices. Bump the version for incompatible formats. Old entries
+expire without scans. No events or database migrations are required.
+
+Lettuce connects lazily. A failed read bypasses cache writes and triggers one second of
+local database fallback before another attempt. A failed write preserves the response.
+Identical concurrent reads share one in-flight result per instance. Above 256 distinct
+in-flight keys the oldest can load independently again. Replicas may load in parallel.
+No distributed lock is taken. Monitor Micrometer `market.cache` by outcome (hit, miss,
+coalesced, fallback, read_failure, write_failure and decode_failure). A missing key cannot
+distinguish eviction from expiry. Monitor Redis server eviction counters separately.
+Actuator exposure remains health only.
+
+Run `sh mvnw -Dtest=RedisIntegrationTest test` with Docker to reproduce BENCH output.
+It compares direct PostgreSQL reads with warm ID hits and a paused Redis process using
+Hibernate statement counts. It includes the first timeout in the outage samples.
+These sequential service calls exclude HTTP and impose no latency threshold.

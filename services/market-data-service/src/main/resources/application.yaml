@@ -28,3 +28,12 @@ management:
         enabled: false
       exposure:
         include: health
+
+market:
+  cache:
+    enabled: ${MARKET_CACHE_ENABLED:false}
+    version: ${MARKET_CACHE_VERSION:v1}
+    quote-seconds: ${MARKET_CACHE_QUOTE_SECONDS:5}
+    instrument-seconds: ${MARKET_CACHE_INSTRUMENT_SECONDS:300}
+    connect-ms: ${MARKET_CACHE_CONNECT_MS:200}
+    operation-ms: ${MARKET_CACHE_OPERATION_MS:100}
