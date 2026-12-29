@@ -1,0 +1,33 @@
+# Disposable performance lab
+
+Use the [launcher prerequisites](../docs/local-development.md) and [observability prerequisites](../docs/observability.md) on Linux with cgroup v2, Python 3.11+, a local Unix Docker context and free launcher ports. Unset DOCKER_HOST. Allow about 30 minutes plus teardown. Run one command at a time from the repository root.
+
+```sh
+./scripts/performance/run.sh --profile smoke
+./scripts/performance/run.sh --profile baseline --clients 2
+./scripts/performance/run.sh --profile concurrency
+./scripts/performance/run.sh --profile resilience
+python3 -B -m unittest discover -s scripts/performance
+```
+
+Every invocation creates a new random Compose project and private temporary directory. The launcher builds Java 21 jars, installs the locked dashboard, migrates a fresh PostgreSQL 16 tmpfs and seeds simulated instruments. The runner enables the Redis cache and pg_stat_statements only here. It checks owner and Compose labels, PGDATA and the actual tmpfs mount, gateway network namespace and port binding. The Docker daemon and local host must be trusted. Never forward ports. There is no URL option. k6 runs inside the gateway namespace with usage reporting and redirects disabled, with a requested one CPU and 256 MiB. Docker must support these limits to enforce them.
+
+Only disposable sellers receive three fixture shares at cost 42. Other setup goes through the gateway. JWTs and random credentials stay in memory. Reports contain aggregates. Ctrl-C requests teardown. The alarm bounds the run to 30 minutes before cleanup. After a host crash, identify containers by both project and dtp.owner labels and verify tmpfs before intervening. Do not prune Docker or delete volumes. A failed teardown needs operator review.
+
+## Experiments
+
+* Smoke runs two clients with four market requests each and one serial financial flow. Normal CI reuses the isolated DTP-021 demo after its own checks, with that stack's default cache setting, and prints results without keeping artifacts.
+* Baseline runs two closed-loop rounds of 20 requests per client, rotating list, search, details and simulated quote. Select 1, 2, 5, 10, 25, 50 or 100 clients explicitly. Smoke permits up to five. Higher levels require spare resources and an explicit baseline invocation or manual Disposable benchmark workflow. No automatic escalation. Each k6 round has a 60 second deadline. A shared gateway window can throttle the second round. Inspect 429 separately. k6 v1.2.3 is pinned by digest in bench.py.
+* Both demo runs separate password hashing and serial authenticated account, wallet, history, placement, replay and cancellation checks from k6 timing. A pair of initial instrument reads is excluded. The first probe can include lazy initialization. The baseline also alternates six loopback reads per path through the gateway and directly to the public Market Data handler from the gateway container. These short curl timings are diagnostic only. No direct financial traffic is allowed.
+* Concurrency and resilience use full mode, matching, partial fills, settlement, outbox and audit. Barrier sizes are fixed. Concurrency races four identical wallet requests per operation, two different withdrawals, four distinct placements per side, four same-key placements and cancellation against a compatible order. Either race winner must reconcile. Two one-share fills precede residual cancellation and a final equal pair. Execution completion uses settled_at minus UTC executed_at. SQL checks original terms, balances, blocked quantities, claims, per-order totals, receipts, ledger and event identities.
+* Resilience suspends one verified PID 1 at a time with STOP and resumes it with CONT in finally. PostgreSQL includes its existing backend processes. This preserves tmpfs. Gateway reads stall, reservations become uncertain, Redis must fall back, telemetry stalls during writes, an acknowledgement is deliberately discarded and Kafka publication must catch up. Check recovery from restoration to confirmed business state. A 90-second polling deadline applies per durable condition plus bounded calls. Endpoint health alone cannot pass. API timeout is 17 seconds. Retries use original keys.
+
+Run `bash scripts/ci/recover.sh` after packaging for the complementary service crash cases. The existing recovery, matching_recovery, settlement_recovery and partial_recovery suites interrupt reservation, claim and settlement boundaries and race receipt replay. Matching Engine OutboxTest and AuditIntegrationTest cover competing publishers, lost acknowledgements, crash before offset commit, broker replay and DLQ handling. These remain in hosted CI. They are separate from profile timings.
+
+## Measurement
+
+Inspect performance/*.local.json after a successful standalone run. Files are ignored. Per-operation RPS uses the entire serial or competing phase including SQL checks and waits. k6 uses its own measured wall time and HTTP duration (excluding connection setup), with interpolated quantiles. Python records connect through response read, nearest-rank quantiles. A discarded response measures send only. Codes must match operation expectations. Unexpected responses abort the profile. Nonzero 5xx counts must be explained by fault injection or uncertain duplicate placement followed by a durable check. Count accepted orders once via SQL. Gateway limits are unchanged at 20 auth, 60 writes, 300 authenticated reads and 600 market requests per minute per client bucket, 128 in flight and a 12-second upstream deadline.
+
+Treat p95 below 500 ms market, 750 ms account and 2000 ms placement as provisional low-load targets. Report misses, including cold starts. Do not use small samples as tail guarantees. Financial failures always fail the run. Compare only identical seeds, tool versions, modes, instrumentation, host limits and request counts. Repeat on an idle host.
+
+Use the existing Platform and Gateway dashboards for CPU, heap, GC, pools and throttles. Trading and Async show retries and outbox delay. Prometheus recent two-minute peaks can include startup and can miss short spikes. GC is cumulative seconds. Missing series mean unavailable. Database connections, active sessions and lock waiters are independent sampled maxima about 300 ms plus Docker overhead apart. pg_stat_statements groups are approximate normalized query families including reads and test checks. Their maxima exclude client time. Inspect the recovery EXPLAIN operator list before considering an index. Kafka lag is an offset snapshot after durable audit, Redis counters include probes. Trace sampling and independent worker roots preclude inferring settlement from request spans.

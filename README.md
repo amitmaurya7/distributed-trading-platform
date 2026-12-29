@@ -18,6 +18,8 @@ See [local development](docs/local-development.md) for prerequisites, persistenc
 
 For local metrics, traces, dashboards and alerts, see [observability](docs/observability.md) and the [operator runbooks](docs/observability-runbooks.md).
 
+For disposable load tests, financial races and controlled dependency outages, see the [performance lab](performance/README.md) and [measured results](docs/performance-results.md).
+
 ## Overview
 
 Distributed Trading Platform is a microservices-based trading application designed to simulate real-world order processing, trade execution, portfolio management, and market data handling using modern distributed system principles.
