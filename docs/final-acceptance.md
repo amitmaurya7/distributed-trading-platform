@@ -4,7 +4,7 @@ Base reviewed for DTP-026 was `330a673c54a967378811e0f9d74a370f6b934862`. Genera
 
 ```sh
 git rev-parse HEAD
-gh pr view --json headRefOid,baseRefOid,url
+gh api repos/{owner}/{repo}/pulls/38 --jq '[.head.sha,.base.sha,.html_url]'
 gh run list --workflow dtp-ci.yml --event pull_request --commit "$(git rev-parse HEAD)"
 # Substitute the latest run ID printed above.
 python3 -B scripts/ci/acceptance.py RUN_ID
