@@ -33,6 +33,11 @@ spec:
             secretKeyRef:
               name: db-login
               key: DB_PASSWORD
+        - name: SPRING_FLYWAY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: migration-login
+              key: SPRING_FLYWAY_PASSWORD
         - name: ALLOW_INIT
           value: 'no'
         securityContext:
@@ -72,10 +77,13 @@ spec:
         command:
         - sh
         - -ec
-        - "if [ ! -s \"$PGDATA/PG_VERSION\" ]; then\n  test \"$ALLOW_INIT\" = yes\
-          \ && test ! -e \"$PGDATA\" || exit 1\nfi\nexec docker-entrypoint.sh postgres\
-          \ -c ssl=on -c ssl_cert_file=/tls/tls.crt -c ssl_key_file=/tls/tls.key -c\
-          \ hba_file=/docker-entrypoint-initdb.d/pg_hba.conf\n"
+        - |
+          if [ ! -s "$PGDATA/PG_VERSION" ]; then
+            test "$ALLOW_INIT" = yes && test ! -e "$PGDATA" || exit 1
+          fi
+          exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/tls.crt -c ssl_key_file=/tls/tls.key \
+            -c hba_file=/docker-entrypoint-initdb.d/pg_hba.conf -c ident_file=/docker-entrypoint-initdb.d/pg_ident.conf \
+            -c log_min_error_statement=panic -c log_error_verbosity=terse
         startupProbe:
           exec:
             command:

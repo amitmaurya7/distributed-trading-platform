@@ -1,6 +1,6 @@
 """Read-only release planning. No apply, deploy, publishing or worker activation."""
 
-import argparse, json, re, sys, time
+import argparse, hashlib, json, re, sys, time
 from pathlib import Path
 from persistent import validate
 from recovery import NS, CLAIM, schema, require, check, source, evidence, local_only
@@ -97,6 +97,7 @@ def plan(images, ci, previous=None):
                 *TOKENS,
                 "postgres-admin",
                 "db-login",
+                "migration-login",
                 "service-trust",
                 "postgres-tls",
                 *[n + "-tls" for n in APPS if n != WEB],
@@ -104,6 +105,22 @@ def plan(images, ci, previous=None):
         ),
         disabled=[ENGINE, "settlement", "kafka", "redis"],
         authorized=False,
+    )
+
+
+def build_manifest(images):
+    inputs = [
+        "infrastructure/images/java.Dockerfile",
+        "infrastructure/images/web.Dockerfile",
+        "frontend/package-lock.json",
+        "scripts/deploy/build.sh",
+    ]
+    inputs.extend(f"services/{name}/pom.xml" for name in APPS if name != WEB)
+    return dict(
+        revision=REV,
+        platform="linux/amd64",
+        localConfigDigests=identities(images),
+        inputSha256={path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in inputs},
     )
 
 
@@ -122,6 +139,7 @@ def main():
     require(not run("git", "status", "--porcelain", "--", ".", ":(exclude)AGENTS.md"), "Dirty source")
     images = inventory()
     if args.mode == "inventory":
+        print(json.dumps(build_manifest(images), sort_keys=True))
         for n, d in images.items():
             print("::notice::Local config", n, REV, d)
         return

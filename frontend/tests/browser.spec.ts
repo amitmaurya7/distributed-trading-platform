@@ -15,7 +15,42 @@ test("gateway session, funding, limit order, cancellation and recovery", async (
     await button("Sign in").click();
     await expect(page.getByText("Hello, Priya")).toBeVisible();
   }
-  await page.goto("/orders");
+  let leaked = false;
+  page.on("console", (message) => {
+    const text = message.text();
+    leaked ||=
+      text.includes(email) ||
+      text.includes(password) ||
+      /Bearer |eyJ[\w-]+\./.test(text);
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.protocol.startsWith("http")) {
+      leaked ||=
+        url.origin !== new URL(page.url()).origin &&
+        !request.isNavigationRequest();
+      leaked ||=
+        url.href.includes(password) ||
+        url.href.includes(encodeURIComponent(email));
+    }
+  });
+  const document = await page.goto("/orders");
+  if (new URL(page.url()).port === "18080") {
+    const headers = document!.headers();
+    expect(headers["x-frame-options"]).toBe("DENY");
+    expect(headers["x-content-type-options"]).toBe("nosniff");
+    expect(headers["referrer-policy"]).toBe("no-referrer");
+    expect(headers["cache-control"]).toContain("no-store");
+    for (const rule of [
+      "default-src 'self'",
+      "frame-ancestors 'none'",
+      "connect-src 'self'",
+      "form-action 'self'",
+    ]) {
+      expect(headers["content-security-policy"]).toContain(rule);
+    }
+    expect(headers["strict-transport-security"]).toBeUndefined();
+  }
   await expect(page).toHaveURL(/login$/);
   await button("Create profile").click();
   await field("First name").fill("Priya");
@@ -23,6 +58,20 @@ test("gateway session, funding, limit order, cancellation and recovery", async (
   await field("Password").fill(password);
   await button("Register").click();
   await expect(page.getByText(/Registered/)).toBeVisible();
+  const loginResponse = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/v1/auth/login") && r.request().method() === "POST",
+  );
+  await login();
+  expect((await loginResponse).headers()["cache-control"]).toContain(
+    "no-store",
+  );
+  expect(
+    await page.evaluate(() => localStorage.length + sessionStorage.length),
+  ).toBe(0);
+  expect((await page.context().cookies()).length).toBe(0);
+  await page.reload();
+  await expect(page).toHaveURL(/login$/);
   await login();
   await link("Set up account").click();
   await expect(page.getByText(email)).toBeVisible();
@@ -89,5 +138,6 @@ test("gateway session, funding, limit order, cancellation and recovery", async (
   );
   await link("Trades").click();
   await expect(page.getByText(/Session expired/)).toBeVisible();
+  expect(leaked).toBe(false);
   await expect(page).toHaveURL(/login$/);
 });

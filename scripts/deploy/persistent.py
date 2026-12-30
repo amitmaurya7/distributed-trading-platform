@@ -16,7 +16,10 @@ def validate():
         check=True,
         stdout=sys.stderr,
     )
+    from boundaries import audit
+
     res = resources(text)
+    audit(res, NS)
     base = render("base")
     verify(base, False)
     for (kind, name), obj in resources(base).items():
@@ -24,6 +27,10 @@ def validate():
             name = obj["metadata"]["name"] = NS
         else:
             obj["metadata"]["namespace"] = NS
+        if kind == "Deployment" and name == "user-service":
+            obj["spec"]["template"]["spec"]["containers"][0]["envFrom"].append(
+                {"secretRef": {"name": "migration-login"}}
+            )
         require(res[kind, name] == obj, "Base security or application drift")
     require(
         len(res) == len(resources(base)) + 3 and res["Service", PG]["spec"]["type"] == "ClusterIP",
@@ -53,7 +60,7 @@ def validate():
         {"name": "data", "mountPath": "/data"} in c["volumeMounts"]
         and {"name": "ALLOW_INIT", "value": "no"} in c["env"]
         and "ssl=on" in c["command"][-1]
-        and "hostssl dtp dtp all scram-sha-256" in text,
+        and "hostssl dtp dtp,dtp_app all scram-sha-256" in text,
         "Unsafe database configuration",
     )
     return text

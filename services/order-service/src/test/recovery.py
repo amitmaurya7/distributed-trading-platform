@@ -30,14 +30,14 @@ def sql(statement):
                             "-v", "ON_ERROR_STOP=1", "-Atq"], input=statement, text=True).strip()
 
 
-def start(name, **config):
+def start(name, *, listen="0", **config):
     jar, = (SERVICES / (name + "-service") / "target").glob("*.jar")
     env = {k: os.environ[k] for k in ("PATH", "HOME", "JAVA_HOME") if k in os.environ}
     env.update(DB_URL="jdbc:postgresql://" + port + "/postgres", DB_USERNAME="postgres",
                DB_PASSWORD=PASSWORD, **config)
     with tempfile.TemporaryFile() as log:
         proc = sp.Popen(["java", "-Xmx300m", "-jar", str(jar), "--server.address=127.0.0.1",
-                         "--server.port=0", "--management.health.redis.enabled=false"],
+                         "--server.port=" + listen, "--management.health.redis.enabled=false"],
                         env=env, stdout=log, stderr=sp.STDOUT)
         PROCESSES.append(proc)
         for _ in range(180):
@@ -152,11 +152,14 @@ def reconcile(key, state, abandon=False):
 
 
 def verify():
-    global accounts, users, market, proxy, portfolio
-    users = start("user", JWT_SECRET_BASE64=base64.b64encode(secrets.token_bytes(32)).decode())
+    global accounts, users, market, proxy, portfolio, TOKEN
+    signing = base64.b64encode(secrets.token_bytes(32)).decode()
+    users = start("user", JWT_SECRET_BASE64=signing, SPRING_APPLICATION_JSON=json.dumps({"jwt":{"ttl-seconds":45}}))
+    user_process = PROCESSES[-1]
     market = start("market-data")
     accounts = start("account", USER_SERVICE_BASE_URL=users, ORDER_RESERVATION_TOKEN=TOKEN,
                      PORTFOLIO_ACCOUNT_TOKEN=LOOKUP)
+    account_process = PROCESSES[-1]
     portfolio = start("portfolio", ACCOUNT_SERVICE_BASE_URL=accounts, PORTFOLIO_ACCOUNT_TOKEN=LOOKUP,
                       ORDER_SHARE_TOKEN=SHARES)
     proxy = ThreadingHTTPServer(("127.0.0.1", 0), FaultProxy)
@@ -207,8 +210,25 @@ def verify():
         except ConnectionError:
             pass
     check(6000, 4000, 2, 0, 1)
+    # Simulate a drained, single-key cutover while the committed hold awaits acknowledgement.
+    reference = sql("select reference from order_placements where request_key='crash'")
+    previous, TOKEN = TOKEN, secrets.token_hex(32)
+    for process in (account_process, user_process):
+        process.terminate()
+        process.wait(timeout=30)
+    assert start("user", listen=users.rsplit(":",1)[1], JWT_SECRET_BASE64=signing) == users
+    assert start("account", listen=accounts.rsplit(":",1)[1], USER_SERVICE_BASE_URL=users,
+                 ORDER_RESERVATION_TOKEN=TOKEN, PORTFOLIO_ACCOUNT_TOKEN=LOOKUP) == accounts
+    call(accounts + "/internal/v1/reservations/" + reference + "/CHECK", 401,
+         dict(ownerId=1, accountId=account_id, amount=2000), previous)
+    expiry = json.loads(base64.urlsafe_b64decode(jwt.split(".")[1] + "==="))["exp"]
+    assert expiry <= time.time() + 46
+    time.sleep(max(0, expiry - time.time() + 1))
+    call(users + "/api/v1/users/me", 401, token=jwt)
     orders = orders_url()
     reconcile("crash", "ACCEPTED")
+    assert sql("select reference from order_placements where request_key='crash'") == reference
+    jwt = call(users + "/api/v1/auth/login", 200, identity)["accessToken"]
     assert call(orders, 200, body, jwt, "after") == original
     second = call(orders, 200, body, jwt, "crash")
     check(6000, 4000, 2, 0, 2)

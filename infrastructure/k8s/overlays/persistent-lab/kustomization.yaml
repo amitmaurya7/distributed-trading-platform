@@ -9,3 +9,14 @@ configMapGenerator:
   files:
   - pg_hba.conf
   - init.sql
+  - pg_ident.conf
+patches:
+- target:
+    kind: Deployment
+    name: user-service
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/envFrom/-
+      value:
+        secretRef:
+          name: migration-login

@@ -106,6 +106,12 @@ class Policy(unittest.TestCase):
             self.assertIn(rc.ENGINE, result["disabled"])
             run.assert_not_called()
 
+    def test_manifest_records_inputs_without_credentials(self):
+        manifest = rc.build_manifest(self.images)
+        self.assertEqual(set(manifest), {"revision", "platform", "localConfigDigests", "inputSha256"})
+        self.assertEqual(len(manifest["inputSha256"]), 11)
+        self.assertEqual(manifest["revision"], rc.REV)
+
     def test_failed_ci(self):
         with patch.object(rc, "run", return_value='{"check_runs":[]}'):
             with self.assertRaises(ValueError):

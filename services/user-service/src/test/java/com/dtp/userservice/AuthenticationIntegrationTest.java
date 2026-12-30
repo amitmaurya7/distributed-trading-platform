@@ -121,11 +121,15 @@ class AuthenticationIntegrationTest {
         mvc.perform(get("/actuator/health/db").header("Authorization", "Bearer " + token))
                 .andExpect(status().isForbidden());
 
+        mvc.perform(get(ME).header("Authorization", "Bearer " + token, "Bearer " + token))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value("Authentication failed."));
         user.setStatus(UserStatus.BLOCKED);
         users.saveAndFlush(user);
         rejectLogin(email, password);
         rejectToken(token);
         assertFalse(output.getAll().contains("invalid-input"));
+        assertFalse(output.getAll().contains(email));
         assertFalse(output.getAll().contains(password));
         assertFalse(output.getAll().contains(user.getPassword()));
         assertFalse(output.getAll().contains(token));

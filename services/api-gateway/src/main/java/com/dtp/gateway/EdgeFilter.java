@@ -96,7 +96,7 @@ final class EdgeFilter implements WebFilter {
             return Mono.empty();
         });
         return Mono.defer(() -> {
-            if (!raw.equals(path)) return error(exchange, 400);
+            if (!raw.equals(path) || !unambiguous(headers)) return error(exchange, 400);
             if (method.equals("GET") && raw.equals("/actuator/health")) return chain.filter(exchange);
             if (route.isEmpty()) return error(exchange, 404);
             if (origin != null && !cors) return error(exchange, 403);
@@ -118,6 +118,14 @@ final class EdgeFilter implements WebFilter {
 
     private static boolean allowedHeader(String header) {
         return List.of(ALLOWED.split(", ")).stream().anyMatch(header::equalsIgnoreCase);
+    }
+
+    // Netty may reject or normalize framing before WebFlux. Never forward conflicting metadata.
+    static boolean unambiguous(HttpHeaders headers) {
+        return single(headers, ID) && single(headers, HttpHeaders.HOST)
+                && single(headers, HttpHeaders.CONTENT_LENGTH) && single(headers, HttpHeaders.TRANSFER_ENCODING)
+                && (headers.getFirst(HttpHeaders.CONTENT_LENGTH) == null
+                    || headers.getFirst(HttpHeaders.TRANSFER_ENCODING) == null);
     }
 
     private static boolean single(HttpHeaders headers, String name) {

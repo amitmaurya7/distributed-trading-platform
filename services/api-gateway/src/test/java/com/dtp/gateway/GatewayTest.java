@@ -103,7 +103,9 @@ class GatewayTest {
     @Test
     void healthOnly() throws Exception {
         assertThat(send(request("/actuator/health"), 200).body()).contains("UP");
-        send(request("/actuator/env"), 404);
+        for (String path : List.of("env", "configprops", "prometheus")) {
+            send(request("/actuator/" + path), 404);
+        }
     }
 
     @ParameterizedTest
@@ -124,6 +126,10 @@ class GatewayTest {
                 "Idempotency-Key", "order-1", "Content-Type", "application/json", "Accept", "application/json",
                 "X-Request-ID", "test-1").POST(HttpRequest.BodyPublishers.ofString(body)), 201);
         assertThat(result.body()).isEqualTo(body);
+        assertThat(result.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(result.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
+        assertThat(result.headers().firstValue("Referrer-Policy")).contains("no-referrer");
+        assertThat(result.headers().firstValue("X-Frame-Options")).contains("DENY");
         assertThat(result.headers().allValues("Access-Control-Allow-Origin")).containsExactly(ORIGIN);
         assertThat(result.headers().firstValue("X-Request-ID")).contains("test-1");
         assertThat(result.headers().firstValue("X-Internal")).isEmpty();
@@ -190,11 +196,26 @@ class GatewayTest {
     }
 
     @Test
+    void rejectsAmbiguousParsedMetadata() {
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.setContentLength(10);
+        assertThat(EdgeFilter.unambiguous(headers)).isTrue();
+        headers.add("Transfer-Encoding", "chunked");
+        assertThat(EdgeFilter.unambiguous(headers)).isFalse();
+        for (String name : List.of("Host", "Transfer-Encoding", "Content-Length")) {
+            headers.clear();
+            headers.add(name, "first");
+            headers.add(name, "second");
+            assertThat(EdgeFilter.unambiguous(headers)).isFalse();
+        }
+    }
+
+    @Test
     void credentialsAndAmbiguity() throws Exception {
         int before = calls.get();
         send(request(ORDERS + "/me").header("X-User-ID","7"), 401);
         send(request(ORDERS + "/me").header("Authorization","Bearer " + "a".repeat(64)), 401);
-        for (String key : List.of("Authorization","Idempotency-Key","Content-Type")) {
+        for (String key : List.of("Authorization","Idempotency-Key","Content-Type","X-Request-ID")) {
             send(request(ORDERS + "/me").headers(key, AUTH, key, AUTH), 400);
         }
         assertThat(calls.get()).isEqualTo(before);

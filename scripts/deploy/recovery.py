@@ -53,6 +53,58 @@ def sql(prefix, query):
     )
 
 
+def runtime_grants(prefix):
+    sql(prefix, (ROOT / "infrastructure/k8s/overlays/persistent-lab/runtime.sql").read_text())
+    # The probe runs only during disposable provisioning, never in release preflight.
+    # Roll back even if an accidental privilege would permit the operation.
+    binary(
+        [
+            *prefix,
+            "psql",
+            "-Xq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "postgres",
+            "-d",
+            "dtp",
+            "-c",
+            """
+        begin;
+        set local role dtp_app;
+        do $$
+        begin
+          begin
+            create table public.dtp_privilege_probe(id int);
+            raise exception 'Unexpected runtime CREATE';
+          exception when insufficient_privilege then null;
+          end;
+          begin
+            update flyway_schema_history set success=success where false;
+            raise exception 'Unexpected migration history write';
+          exception when insufficient_privilege then null;
+          end;
+        end $$;
+        rollback;
+        """,
+        ]
+    )
+    require(
+        sql(
+            prefix,
+            """select not has_schema_privilege('dtp_app','public','CREATE')
+        and not has_database_privilege('dtp_app','dtp','CREATE')
+        and not has_table_privilege('dtp_app','flyway_schema_history','INSERT,UPDATE,DELETE,TRUNCATE')
+        and not pg_has_role('dtp_app','dtp','MEMBER')
+        and has_table_privilege('dtp_app','accounts','UPDATE')
+        and has_table_privilege('dtp_app','wallet_transactions','INSERT')
+        and not has_table_privilege('dtp_app','wallet_transactions','UPDATE,DELETE,TRUNCATE')""",
+        )
+        == "t",
+        "Unexpected runtime privileges",
+    )
+
+
 def evidence(prefix):
     hashes = "".join(
         f"select count(*),encode(sha256(convert_to(coalesce(string_agg(h,'' order by h),''),'UTF8')),'hex') from (select encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') h from {table} t) s;"
@@ -208,7 +260,7 @@ def restore(path, revision=REV):
         values = material(root, NS, True)
         config = root / "config"
         config.mkdir()
-        for item in ("init.sql", "pg_hba.conf"):
+        for item in ("init.sql", "pg_hba.conf", "pg_ident.conf"):
             shutil.copyfile(ROOT / "infrastructure/k8s/overlays/persistent-lab" / item, config / item)
         # Only generated certificates in a private parent are shared with non-root containers.
         for folder in (config, root / "postgres-tls", root / "service-trust", root / "user-service-tls"):
@@ -248,6 +300,7 @@ def restore(path, revision=REV):
                 dict(
                     POSTGRES_DB="dtp",
                     POSTGRES_PASSWORD=secrets.token_hex(32),
+                    SPRING_FLYWAY_PASSWORD=values["migration-login"]["SPRING_FLYWAY_PASSWORD"],
                     DB_PASSWORD=values["db-login"]["DB_PASSWORD"],
                     PGDATA="/data/pg",
                 ),
@@ -267,7 +320,7 @@ def restore(path, revision=REV):
                 [
                     "sh",
                     "-ec",
-                    "cp /certs/tls.key /tmp/key; chmod 600 /tmp/key; exec docker-entrypoint.sh postgres -c ssl=on -c ssl_key_file=/tmp/key -c ssl_cert_file=/certs/tls.crt -c hba_file=/docker-entrypoint-initdb.d/pg_hba.conf",
+                    "cp /certs/tls.key /tmp/key; chmod 600 /tmp/key; exec docker-entrypoint.sh postgres -c ssl=on -c ssl_key_file=/tmp/key -c ssl_cert_file=/certs/tls.crt -c hba_file=/docker-entrypoint-initdb.d/pg_hba.conf -c ident_file=/docker-entrypoint-initdb.d/pg_ident.conf",
                 ],
             )
             prefix = ["docker", "exec", "-i", db]
@@ -295,10 +348,12 @@ def restore(path, revision=REV):
                 data,
             )
             require(evidence(prefix) == meta["evidence"], "Restored evidence differs")
+            runtime_grants(prefix)
             base = resources(render("base"))
             env = {
                 **values["db-login"],
                 **values["jwt"],
+                **values["migration-login"],
                 **base["ConfigMap", "runtime"]["data"],
                 **base["ConfigMap", "database"]["data"],
                 "MANAGEMENT_HEALTH_REDIS_ENABLED": "false",

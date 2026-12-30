@@ -26,3 +26,7 @@ Use the last independently verified plan JSON as the prior inventory, retained o
 ## Failure and rollback
 
 Freeze discovery and traffic on unexplained drift. Preserve orders, claims, holds, execution receipts, idempotency keys, inbox/outbox IDs and consumer offsets. For the same compatible schema use the previous verified image IDs with reviewed configuration in the same dependency order. Repeat all health, gateway and financial checks. Do not restart matching automatically. If incompatible, stop for forward recovery with a new reviewed revision. Application rollback cannot undo migrations. Never replace newer trades with an older backup. If the database itself is lost, invoke the separate recovery process.
+
+## Security evidence
+
+Inventory emits a sanitized JSON build manifest containing the checked-out revision, local config IDs, platform and SHA-256 hashes of both Dockerfiles, seven POMs, the frontend lockfile and build script. It is an input inventory, not a complete dependency SBOM or signature. Require the [readiness scorecard](production-readiness.md) and a separate target review. Include the migration-login Secret version in the restricted operator record. Never put values into a plan. Rehearse the new database role model on a copy before upgrading an old volume. A missing role, failed negative test or unknown rollback compatibility stops release.

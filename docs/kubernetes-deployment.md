@@ -57,3 +57,7 @@ Against the isolated test context use kubectl get pods, describe pod and logs wi
 ## Separate persistent lab
 
 See [persistent infrastructure](persistent-infrastructure.md), [backup and restore](backup-restore.md) and [release management](release-management.md). The local overlay stays disposable. Never use its cleanup procedure on retained storage.
+
+## Security gate
+
+See [security operations](security-operations.md) for operator separation and credential changes. The manifest audit checks rendered objects without querying Secret values. The Kind drill checks the same Account Pod IP from Order, then User, then Order again. A certificate or DNS error is inconclusive. Preserve the network result with the cluster version and verify CNI enforcement again before any shared use. Follow the [persistent role contract](persistent-infrastructure.md) before starting a persistent namespace.

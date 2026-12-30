@@ -66,7 +66,10 @@ def resources(text):
 
 
 def verify(text, local):
+    from boundaries import audit
+
     res = resources(text)
+    audit(res, "dtp-lab")
     assert not any(k == "StatefulSet" for k, _ in res)
     assert res["NetworkPolicy", "deny-default"]["spec"] == {
         "podSelector": {},

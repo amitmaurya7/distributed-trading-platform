@@ -60,6 +60,27 @@ class JwtConfigTest {
     }
 
     @Test
+    void rejectsAnotherAlgorithmEvenWithTheSameKeyAndRejectsRetiredKeys() throws Exception {
+        var bytes = KeyGenerator.getInstance("HmacSHA512").generateKey().getEncoded();
+        var key = config.signingKey(Base64.getEncoder().encodeToString(bytes));
+        var properties = new JwtProperties("issuer", 120);
+        var old = config.jwtDecoder(key, properties);
+        var service = new TokenService(config.jwtEncoder(key), properties);
+        var valid = service.issue(42L).accessToken();
+        var claims = JwtClaimsSet.builder().claims(map -> map.putAll(old.decode(valid).getClaims())).build();
+        var alternate = org.springframework.security.oauth2.jwt.NimbusJwtEncoder
+                .withSecretKey(new javax.crypto.spec.SecretKeySpec(bytes, "HmacSHA512"))
+                .algorithm(MacAlgorithm.HS512).build().encode(JwtEncoderParameters.from(
+                        JwsHeader.with(MacAlgorithm.HS512).build(), claims)).getTokenValue();
+        assertThatThrownBy(() -> old.decode(alternate)).isInstanceOf(JwtException.class);
+        var replacement = KeyGenerator.getInstance("HmacSHA256").generateKey();
+        var rotated = config.jwtDecoder(replacement, properties);
+        assertThatThrownBy(() -> rotated.decode(valid)).isInstanceOf(JwtException.class);
+        var reissued = new TokenService(config.jwtEncoder(replacement), properties).issue(42L);
+        assertThat(rotated.decode(reissued.accessToken()).getSubject()).isEqualTo("42");
+    }
+
+    @Test
     void customIssuerAndLifetimeAreUsedAndEachTokenHasItsOwnIdentifier() throws Exception {
         var bytes = KeyGenerator.getInstance("HmacSHA256").generateKey().getEncoded();
         var key = config.signingKey(Base64.getEncoder().encodeToString(bytes));

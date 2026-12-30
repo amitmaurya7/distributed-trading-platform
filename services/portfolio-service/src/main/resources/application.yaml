@@ -12,6 +12,11 @@ spring:
       fail-on-unknown-properties: true
       fail-on-trailing-tokens: true
 
+  datasource:
+    hikari:
+      data-source-properties:
+        logServerErrorDetail: false
+
   jpa:
     hibernate:
       ddl-auto: validate
