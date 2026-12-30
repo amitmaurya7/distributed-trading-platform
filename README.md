@@ -1,5 +1,7 @@
 # Distributed Trading Platform
 
+[Architecture](docs/final-architecture.md) · [Acceptance evidence](docs/final-acceptance.md) · [Maintainer handover](docs/project-handover.md) · [Security operations](docs/security-operations.md) · [Public readiness](docs/production-readiness.md)
+
 See [CI quality gates and troubleshooting](docs/ci.md) for required verification.
 
 ## Local quick start

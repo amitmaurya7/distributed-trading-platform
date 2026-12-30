@@ -1,5 +1,7 @@
 """Java 21 six-service partial fills. Uses the disposable PostgreSQL 16 recovery harness."""
 import base64
+import json
+from pathlib import Path
 import secrets
 import threading
 import time
@@ -47,7 +49,8 @@ def verify():
     acquired = positions + f"{buy_id}/holdings/1"
     sold = positions + f"{sell_id}/holdings/2"
     wallet = accounts + "/" + str(buy_id)
-    call(wallet+"/deposit", 201, {"amount": 4000}, buyer, "fund")
+    credit = call(wallet+"/deposit", 201, {"amount": 4000}, buyer, "fund")
+    assert call(wallet+"/deposit", 200, {"amount": 4000}, buyer, "fund") == credit
     order_proc = PROCESSES[-1]
     for i in (1, 2, 3):
         sql(f"insert into instruments(symbol,name,instrument_type,status) values('STK{i}','STK','STOCK','ACTIVE')")
@@ -277,6 +280,9 @@ def verify():
             assert post(base+"/internal/v1/settlements/"+key+"/"+step) == key
     assert call(acquired, 200, token=buyer) == purchase
     assert call(sold, 200, token=seller) == sale
+    # Replay the original funding request after balances changed and workers restarted.
+    assert call(wallet+"/deposit", 200, {"amount": 4000}, buyer, "fund") == credit
+    assert sql("select count(*) from wallet_transactions where transaction_type='DEPOSIT'") == "1"
     assert before == snapshot()
     print("Six settled trades and all economic snapshots unchanged after restart and replay.",flush=True)
     one = place(1,"BUY",3,100,"cancel-after-one")
@@ -287,6 +293,14 @@ def verify():
     check(one,buyer,"PARTIALLY_FILLED_CANCELLED",1,0,0,2)
     assert sql("select units=200 from residual_releases where order_id="+str(one)) == "t"
     conserved()
+    integrity = Path(__file__).resolve().parents[4] / "scripts/deploy/integrity.sql"
+    valid, backlog = sql(integrity.read_text()).splitlines()
+    assert valid == "t"
+    # The relay is disabled here. Unpublished events are expected.
+    counts = json.loads(backlog)
+    assert all(counts[k] == 0 for k in ("placements", "cancellations", "claims", "pending"))
+    assert counts["events"] > 0
+    assert sql("select count(*) from trades where settlement_status='SETTLED'") == "7"
     print("Single settled fill retained, two unclaimed units cancelled.",flush=True)
 
 
