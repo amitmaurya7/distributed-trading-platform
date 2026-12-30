@@ -32,7 +32,7 @@ NODE = "kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba
 SEED = (ROOT / "services/market-data-service/src/test/resources/simulated-instruments.sql").read_text()
 
 
-def run(*args, timeout=90, **opts):
+def run(*args, timeout=90, probing=False, **opts):
     # Command output may include secrets, JDBC diagnostics or resolved manifests.
     try:
         return subprocess.run(
@@ -40,7 +40,8 @@ def run(*args, timeout=90, **opts):
         ).stdout.strip()
     except subprocess.SubprocessError:
         operation = args[5] if args[0] == "kubectl" and len(args) > 5 and args[3] == "-n" else args[1]
-        print(f"::error::{args[0]} {operation} failed", flush=True)
+        if not probing:
+            print(f"::error::{args[0]} {operation} failed", flush=True)
         raise RuntimeError(f"{args[0]} {operation} failed") from None
 
 
@@ -56,7 +57,7 @@ def wait(probe, seconds=180):
     raise RuntimeError("Readiness deadline exceeded")
 
 
-def material(root):
+def material(root, namespace="dtp-lab", database=False):
     data = {"db-login": {"DB_USERNAME": "dtp", "DB_PASSWORD": secrets.token_hex(32)}}
     for name, (key, _) in TOKENS.items():
         data[name] = {
@@ -99,7 +100,7 @@ def material(root):
         "TEMP_STORE",
         env={**os.environ, "TEMP_STORE": secrets.token_hex(16)},
     )
-    for n in APPS:
+    for n in (*APPS, PG) if database else APPS:
         if n == WEB:
             continue
         folder = root / (n + "-tls")
@@ -118,7 +119,7 @@ def material(root):
             root / "request",
         )
         ext = root / "extension"
-        ext.write_text(f"subjectAltName=DNS:{n},DNS:{n}.dtp-lab.svc\nextendedKeyUsage=serverAuth\n")
+        ext.write_text(f"subjectAltName=DNS:{n},DNS:{n}.{namespace}.svc\nextendedKeyUsage=serverAuth\n")
         run(
             "openssl",
             "x509",
@@ -138,6 +139,8 @@ def material(root):
             "-out",
             folder / "tls.crt",
         )
+        run("openssl", "verify", "-CAfile", ca, "-verify_hostname", n, folder / "tls.crt")
+        run("openssl", "x509", "-checkend", "3600", "-noout", "-in", folder / "tls.crt")
     return data
 
 
@@ -317,7 +320,9 @@ def docker(root, name, res, data):
         run("docker", "network", "rm", name)
 
 
-def kind(root, name, text, data):
+def kind(root, name, text, data, persistent=False):
+    namespace = "dtp-persistent" if persistent else "dtp-lab"
+    database = "StatefulSet" if persistent else "Deployment"
     # Never mutate the current context. Kind gets a unique name and its own kubeconfig.
     if "v0.30.0" not in run("kind", "version"):
         raise RuntimeError("Use Kind v0.30.0")
@@ -327,7 +332,7 @@ def kind(root, name, text, data):
     context = "kind-" + name
 
     def kube(*args, **kw):
-        return run("kubectl", "--context", context, "-n", "dtp-lab", *args, **kw)
+        return run("kubectl", "--context", context, "-n", namespace, *args, **kw)
 
     def apply(doc):
         kube("apply", "--server-side", "-f", "-", input=json.dumps(doc))
@@ -336,13 +341,28 @@ def kind(root, name, text, data):
         print("Waiting for", n, flush=True)
         if os.getenv("GITHUB_ACTIONS"):
             print(f"::notice::Checking {n}", flush=True)
-        kube("rollout", "status", "deployment/" + n, "--timeout=300s", timeout=320)
+        if persistent and n == PG:
+            kube("wait", "--for=condition=Ready", "pod/postgres-0", "--timeout=300s", timeout=320)
+            return
+        kube(
+            "rollout",
+            "status",
+            "deployment/" + n,
+            "--timeout=300s",
+            timeout=320,
+        )
 
     res = resources(text)
+    assert name not in run("kind", "get", "clusters").split()
     print("Creating private Kind cluster", name, flush=True)
     try:
         run("kind", "create", "cluster", "--name", name, "--image", NODE, "--wait", "120s", timeout=360)
-        images = [res["Deployment", n]["spec"]["template"]["spec"]["containers"][0]["image"] for n in PORTS]
+        images = [
+            res[database if n == PG else "Deployment", n]["spec"]["template"]["spec"]["containers"][0][
+                "image"
+            ]
+            for n in PORTS
+        ]
         # Digest references need the original index/manifest in containerd.
         print("Loading application images", flush=True)
         run("kind", "load", "docker-image", "--name", name, *images[:-1], timeout=480)
@@ -354,7 +374,7 @@ def kind(root, name, text, data):
             "apply",
             "-f",
             "-",
-            input=json.dumps(res["Namespace", "dtp-lab"]),
+            input=json.dumps(res["Namespace", namespace]),
         )
         for key, values in data.items():
             apply(
@@ -376,15 +396,21 @@ def kind(root, name, text, data):
                     )
                 )
         for (typ, _), doc in res.items():
-            if typ not in ("Deployment", "Namespace"):
+            if typ not in ("Deployment", "Namespace", "StatefulSet"):
                 apply(doc)
+        if persistent:
+            from recovery import evidence
+            from persistent import bootstrap, drill
+
+            bootstrap(res, apply, kube)
         for n in (PG, USER):
-            apply(res["Deployment", n])
+            if n != PG or not persistent:
+                apply(res["Deployment", n])
             ready(n)
         kube(
             "exec",
             "-i",
-            "deployment/postgres",
+            database.lower() + "/postgres",
             "--",
             "psql",
             "-v",
@@ -393,6 +419,12 @@ def kind(root, name, text, data):
             "dtp",
             input=SEED,
         )
+        if persistent:
+            dbcmd = ["kubectl", "--context", context, "-n", namespace, "exec", "-i", "postgres-0", "--"]
+            evidence(dbcmd)
+            assert REV in kube(
+                "get", "deployment/user-service", "-o", "jsonpath={.spec.template.spec.containers[0].image}"
+            )
         for n in APPS:
             if n not in (USER, GATEWAY, WEB):
                 apply(res["Deployment", n])
@@ -412,7 +444,7 @@ def kind(root, name, text, data):
             "-c",
             "curl --noproxy '*' -fsS --max-time 5 --cacert /trust/ca.crt https://api-gateway:8080/actuator/health >/dev/null && echo OPEN || echo BLOCKED",
         )
-        print("User to gateway negative probe", result, flush=True)
+        print("::notice::User to gateway negative probe", result, flush=True)
         if result == "OPEN":
             print(
                 "::warning::Kind accepted policies but did not block the denied connection. Require an enforcing CNI before shared use.",
@@ -424,7 +456,7 @@ def kind(root, name, text, data):
                 "--context",
                 context,
                 "-n",
-                "dtp-lab",
+                namespace,
                 "port-forward",
                 "--address",
                 "127.0.0.1",
@@ -437,6 +469,9 @@ def kind(root, name, text, data):
             try:
                 wait(lambda: forward.poll() is None and http("/healthz") == b"ok", 30)
                 exercise()
+                if persistent:
+                    drill(kube, ready, dbcmd, name)
+                    return
                 run(
                     "npx",
                     "--no-install",
@@ -455,7 +490,7 @@ def kind(root, name, text, data):
         assert (
             kube(
                 "exec",
-                "deployment/postgres",
+                database.lower() + "/postgres",
                 "--",
                 "psql",
                 "-U",
@@ -474,7 +509,7 @@ def main():
     if not __debug__:
         raise SystemExit("Assertions required")
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["docker", "kind"])
+    parser.add_argument("mode", choices=["docker", "kind", "persistent"])
     mode = parser.parse_args().mode
     if os.getenv("DOCKER_HOST") or not run(
         "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"
@@ -482,15 +517,22 @@ def main():
         raise SystemExit("Local Docker only")
     text = render()
     verify(text, True)
+    persistent = mode == "persistent"
+    if persistent:
+        from persistent import validate
+
+        text = validate()
     project = "dtp-" + secrets.token_hex(8)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".dtp-test-") as directory:
         root = ROOT / directory
-        data = material(root)
+        data = material(root, "dtp-persistent" if persistent else "dtp-lab", persistent)
+        if persistent:
+            data["postgres-admin"] = {"POSTGRES_PASSWORD": secrets.token_hex(32)}
         if mode == "docker":
             docker(root, project, resources(text), data)
         else:
-            kind(root, project, text, data)
+            kind(root, project, text, data, persistent)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,8 @@
 """Run after packaging all six services. All failures and fixtures are confined to disposable PG16."""
 import base64
+import os
+import subprocess
+import recovery
 import json
 import secrets
 import threading
@@ -32,6 +35,32 @@ def post(url, token=SETTLE, expected=200):
         assert response.status == expected, (response.status, expected)
         if expected == 200:
             return json.loads(response.read())
+
+
+def receipt_roundtrip():
+    """Use real settlement receipts from this suite only. No dump touches disk."""
+    tables = ("cash_captures", "inventory_transfers", "cash_payouts", "order_fills", "settlements")
+    query = " union all ".join(
+        f"select '{table}',to_jsonb(r)::text from {table} r" for table in tables
+    ) + " order by 1,2"
+    before = sql(query)
+    assert len(before.splitlines()) == 2 * len(tables)
+    archive = subprocess.check_output(
+        ["docker", "exec", recovery.container, "pg_dump", "-Fc", "-U", "postgres", "postgres"])
+    target = subprocess.check_output(
+        ["docker", "run", "--rm", "-d", "--network=none", "--tmpfs", "/var/lib/postgresql/data",
+         "-e", "POSTGRES_PASSWORD", "postgres:16"],
+        env=dict(os.environ, POSTGRES_PASSWORD=secrets.token_hex(32)), text=True).strip()
+    try:
+        prefix = ["docker", "exec", "-i", target]
+        wait(lambda: subprocess.run(prefix + ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+                                    capture_output=True).returncode == 0)
+        subprocess.run(prefix + ["pg_restore", "--single-transaction", "-U", "postgres", "-d", "postgres"],
+                       input=archive, check=True, capture_output=True)
+        actual = subprocess.check_output(prefix + ["psql", "-U", "postgres", "-Atqc", query], text=True)
+        assert actual.strip() == before == sql(query)
+    finally:
+        subprocess.run(["docker", "stop", target], check=True, stdout=subprocess.DEVNULL)
 
 
 def verify():
@@ -220,6 +249,7 @@ def verify():
     assert sql("select count(*) from wallet_transactions where transaction_type='TRADE_REFUND'") == "1"
     assert sql("select sum(available_balance+blocked_balance)=1000 from accounts") == "t"
     assert sql("select sum(buyer_due+seller_due)=0 from settlement_clearing") == "t"
+    receipt_roundtrip()
     print("Normal delivery settled at 75, weighted average 85, no second refund", flush=True)
 
 

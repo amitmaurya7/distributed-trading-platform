@@ -140,6 +140,8 @@ jobs:
           /usr/bin/python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
       - name: Check rendered schemas, secrets, network graph and pod restrictions
         run: /usr/bin/python3 -B scripts/deploy/validate.py
+      - name: Test persistent storage and release safeguards
+        run: /usr/bin/python3 -B -m unittest discover -s scripts/deploy
       - name: Build eight local images
         run: scripts/deploy/build.sh
       - name: Check metadata and scan runtime images
@@ -149,6 +151,7 @@ jobs:
           trivy image --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2
           trivy image --download-java-db-only --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
           /usr/bin/python3 -B scripts/deploy/images.py
+          /usr/bin/python3 -B scripts/deploy/release.py inventory
       - name: Prepare browser journey
         working-directory: frontend
         run: |
@@ -157,6 +160,10 @@ jobs:
       - name: Exercise isolated Kind deployment and restart
         timeout-minutes: 20
         run: /usr/bin/python3 -Bu scripts/deploy/smoke.py kind
+
+      - name: Verify PVC replacement and isolated restore
+        timeout-minutes: 15
+        run: /usr/bin/python3 -Bu scripts/deploy/smoke.py persistent
 
   gate:
     name: DTP Quality Gate
