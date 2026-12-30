@@ -68,7 +68,7 @@ def verify():
     market = start("market-data")
     account = start("account", SETTLEMENT_TOKEN=SETTLE, USER_SERVICE_BASE_URL=user, ORDER_RESERVATION_TOKEN=TOKEN,
                     PORTFOLIO_ACCOUNT_TOKEN=LOOKUP)
-    portfolio = start("portfolio", SETTLEMENT_TOKEN=SETTLE, ACCOUNT_SERVICE_BASE_URL=account, PORTFOLIO_ACCOUNT_TOKEN=LOOKUP,
+    portfolio = start("portfolio", USER_SERVICE_BASE_URL=user, MARKET_DATA_SERVICE_BASE_URL=market, SETTLEMENT_TOKEN=SETTLE, ACCOUNT_SERVICE_BASE_URL=account, PORTFOLIO_ACCOUNT_TOKEN=LOOKUP,
                       ORDER_SHARE_TOKEN=SHARES)
     def launch_order():
         return start("order", SETTLEMENT_TOKEN=SETTLE, MATCHING_ENABLED="true", MATCHING_TOKEN=MATCH, USER_SERVICE_BASE_URL=user,
@@ -90,12 +90,24 @@ def verify():
     sell_id = call(accounts, 201, {"accountType": "CASH"}, seller)["id"]
     wallet = accounts + "/" + str(buy_id)
     call(wallet+"/deposit", 201, {"amount": 1000}, buyer, "fund")
+    call(wallet+"/deposit", 200, {"amount": 1000}, buyer, "fund")
+    for action in ("deposit", "withdraw"):
+        call(wallet+"/"+action, (404,), {"amount": 1}, other, "foreign-"+action)
+    for target in (wallet, wallet+"/transactions"):
+        call(target, (404,), token=other)
     sql("insert into instruments(symbol,name,instrument_type,status) values('ABC','ABC','STOCK','ACTIVE')")
     sql(f"insert into holdings(account_id,instrument_id,quantity,average_price) values({sell_id},1,10,42)")
+    holdings = portfolio+"/api/v1/portfolio/accounts/"+str(sell_id)
+    for target in (holdings, holdings+"/summary", holdings+"/holdings/1"):
+        call(target, (404,), token=other)
     ask = dict(accountId=sell_id, instrumentId=1, orderType="LIMIT", orderSide="SELL", quantity=4, price=90)
     bid = dict(ask, accountId=buy_id, orderSide="BUY", price=100)
     sell = call(orders, 201, ask, seller, "ask")
     buy = call(orders, 201, bid, buyer, "bid")
+    for order in (buy, sell):
+        target = orders+"/"+str(order["id"])
+        call(target, (404,), token=other)
+        call(target+"/cancel", (404,), token=other)
     call(orders, 201, dict(ask, quantity=1, price=150), seller, "other-ask")
     call(orders, 201, dict(bid, quantity=1, price=10), buyer, "other-bid")
     start("matching-engine", MATCHING_ENABLED="true", MATCHING_TOKEN=MATCH, ORDER_SERVICE_BASE_URL=origin)
@@ -109,6 +121,8 @@ def verify():
     path = "/internal/v1/settlements/"+identity+"/"
     routes = dict(CAPTURE=account, TRANSFER=portfolio, PAYOUT=account, FILL=origin)
     for step, base in routes.items():
+        call(base+path+step, (401,), {"amount":1})
+        post(base+path+step, secrets.token_hex(32), 401)
         for token in (buyer, MATCH, TOKEN, SHARES, LOOKUP):
             post(base+path+step, token, 403 if (base == origin and token == MATCH or
                  base == account and token in (TOKEN, LOOKUP) or base == portfolio and token == SHARES) else 401)

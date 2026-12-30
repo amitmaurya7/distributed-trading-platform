@@ -9,6 +9,16 @@ COPY index.html tsconfig.json vite.config.ts playwright.config.ts ./
 COPY src src
 COPY tests tests
 RUN npm run build
+RUN node <<'JS'
+const fs = require('node:fs');
+const sensitive = /JWT_SECRET_BASE64|DB_PASSWORD|ORDER_RESERVATION_TOKEN|ORDER_SHARE_TOKEN|PORTFOLIO_ACCOUNT_TOKEN|MATCHING_TOKEN|SETTLEMENT_TOKEN|PRIVATE KEY-----/;
+for (const file of fs.readdirSync('dist', {recursive: true})) {
+    const path = 'dist/' + file;
+    if (file.endsWith('.map') || (fs.statSync(path).isFile() && sensitive.test(fs.readFileSync(path, 'utf8')))) {
+        throw Error('Unsafe frontend asset');
+    }
+}
+JS
 
 FROM chainguard/nginx@sha256:e77ba3405712d434af88be59a7a689ecdbe010d33bb0c6105cd4b7d18e18fe2b
 COPY --from=build /web/dist/ /srv/

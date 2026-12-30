@@ -16,7 +16,10 @@ def validate():
         check=True,
         stdout=sys.stderr,
     )
+    from boundaries import audit
+
     res = resources(text)
+    audit(res, NS)
     base = render("base")
     verify(base, False)
     for (kind, name), obj in resources(base).items():
@@ -24,6 +27,10 @@ def validate():
             name = obj["metadata"]["name"] = NS
         else:
             obj["metadata"]["namespace"] = NS
+        if kind == "Deployment" and name == "user-service":
+            obj["spec"]["template"]["spec"]["containers"][0]["envFrom"].append(
+                {"secretRef": {"name": "migration-login"}}
+            )
         require(res[kind, name] == obj, "Base security or application drift")
     require(
         len(res) == len(resources(base)) + 3 and res["Service", PG]["spec"]["type"] == "ClusterIP",
@@ -53,7 +60,7 @@ def validate():
         {"name": "data", "mountPath": "/data"} in c["volumeMounts"]
         and {"name": "ALLOW_INIT", "value": "no"} in c["env"]
         and "ssl=on" in c["command"][-1]
-        and "hostssl dtp dtp all scram-sha-256" in text,
+        and "hostssl dtp dtp,dtp_app all scram-sha-256" in text,
         "Unsafe database configuration",
     )
     return text
@@ -77,17 +84,38 @@ def bootstrap(res, apply, kube):
     )
 
 
+def verify_sessions(cmd):
+    # PG16 filters other roles' TLS rows. Inspect only a boolean from the disposable
+    # database's local admin socket, without granting pg_read_all_stats to workloads.
+    result = run(
+        *cmd,
+        "psql",
+        "-XqAt",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        "postgres",
+        "-d",
+        "dtp",
+        "-c",
+        """begin read only;
+        select count(*) filter (where usename='dtp_app') > 0
+           and bool_and(coalesce(ssl,false))
+        from pg_stat_activity left join pg_stat_ssl using(pid)
+        where datname='dtp' and client_addr is not null;
+        commit;""",
+    )
+    require(result == "t", "Expected encrypted runtime sessions")
+    print(
+        "::notice::PostgreSQL runtime connections present and all database TCP sessions encrypted",
+        flush=True,
+    )
+
+
 def drill(kube, ready, cmd, name):
     uid = kube("get", "pvc", CLAIM, "-o", "jsonpath={.metadata.uid}")
     volume = owned(kube, uid)
-    require(
-        sql(
-            cmd,
-            "select count(*)>0 and bool_and(ssl) from pg_stat_ssl join pg_stat_activity using(pid) where datname='dtp' and client_addr is not null",
-        )
-        == "t",
-        "Expected TLS sessions",
-    )
+    verify_sessions(cmd)
     require(
         sql(
             cmd,

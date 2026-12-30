@@ -59,6 +59,12 @@ def wait(probe, seconds=180):
 
 def material(root, namespace="dtp-lab", database=False):
     data = {"db-login": {"DB_USERNAME": "dtp", "DB_PASSWORD": secrets.token_hex(32)}}
+    if database:
+        data["db-login"]["DB_USERNAME"] = "dtp_app"
+        data["migration-login"] = {
+            "SPRING_FLYWAY_USER": "dtp",
+            "SPRING_FLYWAY_PASSWORD": secrets.token_hex(32),
+        }
     for name, (key, _) in TOKENS.items():
         data[name] = {
             key: base64.b64encode(os.urandom(32)).decode() if name == "jwt" else secrets.token_hex(32)
@@ -139,7 +145,9 @@ def material(root, namespace="dtp-lab", database=False):
             "-out",
             folder / "tls.crt",
         )
-        run("openssl", "verify", "-CAfile", ca, "-verify_hostname", n, folder / "tls.crt")
+        from boundaries import certificate
+
+        certificate(ca, n, folder)
         run("openssl", "x509", "-checkend", "3600", "-noout", "-in", folder / "tls.crt")
     return data
 
@@ -179,6 +187,8 @@ def exercise():
     http(base + "users/me", 401)
     login = dict(email=secrets.token_hex(12) + "@example.org", password=secrets.token_hex(20))
     http(base + "users/register", 201, dict(firstName="Demo", **login))
+    rejected = secrets.token_hex(20)
+    http(base + "auth/login", 401, dict(login, password=rejected))
     token = http(base + "auth/login", 200, login)["accessToken"]
     account = http(base + "accounts", 201, {"accountType": "CASH"}, token)["id"]
     wallet = base + f"accounts/{account}"
@@ -196,6 +206,7 @@ def exercise():
     final = http(wallet, token=token)
     assert final["blockedBalance"] == 0 and final["availableBalance"] == 1000
     print("SPA, proxy, authentication, replay, reservation, cancellation and wallet passed", flush=True)
+    return [login["email"], login["password"], token, rejected]
 
 
 def docker(root, name, res, data):
@@ -339,7 +350,7 @@ def kind(root, name, text, data, persistent=False):
 
     def ready(n):
         print("Waiting for", n, flush=True)
-        if os.getenv("GITHUB_ACTIONS"):
+        if os.getenv("GITHUB_ACTIONS") and n in (PG, USER, WEB):
             print(f"::notice::Checking {n}", flush=True)
         if persistent and n == PG:
             kube("wait", "--for=condition=Ready", "pod/postgres-0", "--timeout=300s", timeout=320)
@@ -421,6 +432,9 @@ def kind(root, name, text, data, persistent=False):
         )
         if persistent:
             dbcmd = ["kubectl", "--context", context, "-n", namespace, "exec", "-i", "postgres-0", "--"]
+            from recovery import runtime_grants
+
+            runtime_grants(dbcmd)
             evidence(dbcmd)
             assert REV in kube(
                 "get", "deployment/user-service", "-o", "jsonpath={.spec.template.spec.containers[0].image}"
@@ -435,6 +449,9 @@ def kind(root, name, text, data, persistent=False):
             apply(res["Deployment", n])
             ready(n)
         assert not kube("get", "pods", "-l", "app=" + ENGINE, "-o", "name")
+        from boundaries import network_control
+
+        network_control(kube)
         # Stock Kind may accept NetworkPolicy without enforcing it. Test a forbidden edge.
         result = kube(
             "exec",
@@ -468,7 +485,25 @@ def kind(root, name, text, data, persistent=False):
         ) as forward:
             try:
                 wait(lambda: forward.poll() is None and http("/healthz") == b"ok", 30)
-                exercise()
+                with contextlib.closing(HTTPConnection("127.0.0.1", 18080, timeout=5)) as client:
+                    client.request("GET", "/api/v1/instruments", headers={"Host": "unapproved.invalid"})
+                    assert client.getresponse().status == 421
+                markers = exercise()
+                markers.extend(v for values in data.values() for v in values.values() if len(v) > 16)
+                markers.extend(
+                    [
+                        "PRIVATE KEY-----",
+                        '"availableBalance":',
+                        '"blockedBalance":',
+                        "Authorization: Bearer ",
+                    ]
+                )
+                for n in (*APPS, PG):
+                    if n == ENGINE:
+                        continue
+                    output = kube("logs", (database.lower() if n == PG else "deployment") + "/" + n)
+                    if any(value in output for value in markers):
+                        raise ValueError("Sensitive output from " + n)
                 if persistent:
                     drill(kube, ready, dbcmd, name)
                     return

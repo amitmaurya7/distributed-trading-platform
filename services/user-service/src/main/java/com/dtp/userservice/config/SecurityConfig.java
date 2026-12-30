@@ -14,9 +14,13 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationConverter;
+
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.util.Collections;
 
 @Configuration(proxyBeanMethods = false)
 @EnableWebSecurity
@@ -34,6 +38,7 @@ public class SecurityConfig {
             mapper.writeValue(response.getOutputStream(), problem);
         };
 
+        var bearer = new BearerTokenAuthenticationConverter();
         return http
                 // Only explicit Authorization headers authenticate this API. No session cookies.
                 .csrf(csrf -> csrf.disable())
@@ -47,6 +52,12 @@ public class SecurityConfig {
                         .anyRequest().authenticated())
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthorized))
                 .oauth2ResourceServer(resource -> resource
+                        .authenticationConverter(request -> {
+                            if (Collections.list(request.getHeaders(HttpHeaders.AUTHORIZATION)).size() > 1) {
+                                throw new InvalidBearerTokenException("Ambiguous authorization");
+                            }
+                            return bearer.convert(request);
+                        })
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(token -> {
                             // Only verified tokens reach this point. Let persistence failures propagate.
                             var profile = accounts.profile(Long.parseLong(token.getSubject()));
