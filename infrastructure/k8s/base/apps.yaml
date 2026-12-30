@@ -1,0 +1,479 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: user-service
+  template:
+    metadata:
+      labels:
+        app: user-service
+    spec:
+      containers:
+      - name: app
+        image: dtp/user-service:unbuilt
+        env:
+        - name: MANAGEMENT_HEALTH_REDIS_ENABLED
+          value: "false"
+        ports:
+        - name: http
+          containerPort: 8081
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        envFrom:
+        - configMapRef:
+            name: runtime
+        - configMapRef:
+            name: database
+        - secretRef:
+            name: db-login
+        - secretRef:
+            name: jwt
+      volumes:
+      - name: tls
+        secret:
+          secretName: user-service-tls
+          defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-service
+spec:
+  type: ClusterIP
+  selector:
+    app: user-service
+  ports:
+  - port: 8081
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: account-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: account-service
+  template:
+    metadata:
+      labels:
+        app: account-service
+    spec:
+      containers:
+      - name: app
+        image: dtp/account-service:unbuilt
+        ports:
+        - name: http
+          containerPort: 8082
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        envFrom:
+        - configMapRef:
+            name: runtime
+        - configMapRef:
+            name: database
+        - secretRef:
+            name: db-login
+        - secretRef:
+            name: cash
+        - secretRef:
+            name: eligibility
+        - secretRef:
+            name: settlement
+        env:
+        - name: USER_SERVICE_BASE_URL
+          value: https://user-service:8081
+      volumes:
+      - name: tls
+        secret:
+          secretName: account-service-tls
+          defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: account-service
+spec:
+  type: ClusterIP
+  selector:
+    app: account-service
+  ports:
+  - port: 8082
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: market-data-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: market-data-service
+  template:
+    metadata:
+      labels:
+        app: market-data-service
+    spec:
+      containers:
+      - name: app
+        image: dtp/market-data-service:unbuilt
+        ports:
+        - name: http
+          containerPort: 8083
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        envFrom:
+        - configMapRef:
+            name: runtime
+        - configMapRef:
+            name: database
+        - secretRef:
+            name: db-login
+        env:
+        - name: MARKET_CACHE_ENABLED
+          value: 'false'
+      volumes:
+      - name: tls
+        secret:
+          secretName: market-data-service-tls
+          defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: market-data-service
+spec:
+  type: ClusterIP
+  selector:
+    app: market-data-service
+  ports:
+  - port: 8083
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portfolio-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: portfolio-service
+  template:
+    metadata:
+      labels:
+        app: portfolio-service
+    spec:
+      containers:
+      - name: app
+        image: dtp/portfolio-service:unbuilt
+        ports:
+        - name: http
+          containerPort: 8086
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        envFrom:
+        - configMapRef:
+            name: runtime
+        - configMapRef:
+            name: database
+        - secretRef:
+            name: db-login
+        - secretRef:
+            name: shares
+        - secretRef:
+            name: eligibility
+        - secretRef:
+            name: settlement
+        env:
+        - name: USER_SERVICE_BASE_URL
+          value: https://user-service:8081
+        - name: MARKET_DATA_SERVICE_BASE_URL
+          value: https://market-data-service:8083
+        - name: ACCOUNT_SERVICE_BASE_URL
+          value: https://account-service:8082
+      volumes:
+      - name: tls
+        secret:
+          secretName: portfolio-service-tls
+          defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: portfolio-service
+spec:
+  type: ClusterIP
+  selector:
+    app: portfolio-service
+  ports:
+  - port: 8086
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: order-service
+  template:
+    metadata:
+      labels:
+        app: order-service
+    spec:
+      containers:
+      - name: app
+        image: dtp/order-service:unbuilt
+        ports:
+        - name: http
+          containerPort: 8084
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        envFrom:
+        - configMapRef:
+            name: runtime
+        - configMapRef:
+            name: database
+        - secretRef:
+            name: db-login
+        - secretRef:
+            name: cash
+        - secretRef:
+            name: shares
+        - secretRef:
+            name: matching
+        - secretRef:
+            name: settlement
+        env:
+        - name: MATCHING_ENABLED
+          value: 'false'
+        - name: MATCHING_PARTIAL_ENABLED
+          value: 'false'
+        - name: DTP_OBSERVABILITY
+          value: 'true'
+        - name: USER_SERVICE_BASE_URL
+          value: https://user-service:8081
+        - name: ACCOUNT_SERVICE_BASE_URL
+          value: https://account-service:8082
+        - name: MARKET_DATA_SERVICE_BASE_URL
+          value: https://market-data-service:8083
+        - name: PORTFOLIO_SERVICE_BASE_URL
+          value: https://portfolio-service:8086
+      volumes:
+      - name: tls
+        secret:
+          secretName: order-service-tls
+          defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service
+spec:
+  type: ClusterIP
+  selector:
+    app: order-service
+  ports:
+  - port: 8084
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      labels:
+        app: api-gateway
+    spec:
+      containers:
+      - name: app
+        image: dtp/api-gateway:unbuilt
+        ports:
+        - name: http
+          containerPort: 8080
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        envFrom:
+        - configMapRef:
+            name: runtime
+        env:
+        - name: GATEWAY_BIND
+          value: 0.0.0.0
+        - name: GATEWAY_CORS_ORIGINS
+          value: http://127.0.0.1:18080
+        - name: USER_SERVICE_BASE_URL
+          value: https://user-service:8081
+        - name: ACCOUNT_SERVICE_BASE_URL
+          value: https://account-service:8082
+        - name: MARKET_DATA_SERVICE_BASE_URL
+          value: https://market-data-service:8083
+        - name: PORTFOLIO_SERVICE_BASE_URL
+          value: https://portfolio-service:8086
+        - name: ORDER_SERVICE_BASE_URL
+          value: https://order-service:8084
+      volumes:
+      - name: tls
+        secret:
+          secretName: api-gateway-tls
+          defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: api-gateway
+  ports:
+  - port: 8080
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matching-engine-service
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: matching-engine-service
+  template:
+    metadata:
+      labels:
+        app: matching-engine-service
+    spec:
+      containers:
+      - name: app
+        image: dtp/matching-engine-service:unbuilt
+        ports:
+        - name: http
+          containerPort: 8085
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        envFrom:
+        - configMapRef:
+            name: runtime
+        - configMapRef:
+            name: database
+        - secretRef:
+            name: db-login
+        - secretRef:
+            name: matching
+        - secretRef:
+            name: settlement
+        env:
+        - name: MATCHING_ENABLED
+          value: 'false'
+        - name: SETTLEMENT_ENABLED
+          value: 'false'
+        - name: AUDIT_ENABLED
+          value: 'false'
+        - name: OUTBOX_ENABLED
+          value: 'false'
+        - name: AUDIT_SECURITY_PROTOCOL
+          value: SSL
+        - name: OUTBOX_SECURITY_PROTOCOL
+          value: SSL
+        - name: ACCOUNT_SERVICE_BASE_URL
+          value: https://account-service:8082
+        - name: PORTFOLIO_SERVICE_BASE_URL
+          value: https://portfolio-service:8086
+        - name: ORDER_SERVICE_BASE_URL
+          value: https://order-service:8084
+      volumes:
+      - name: tls
+        secret:
+          secretName: matching-engine-service-tls
+          defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: matching-engine-service
+spec:
+  type: ClusterIP
+  selector:
+    app: matching-engine-service
+  ports:
+  - port: 8085
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+      - name: app
+        image: dtp/frontend:unbuilt
+        ports:
+        - name: http
+          containerPort: 8080
+      volumes: []
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+spec:
+  type: ClusterIP
+  selector:
+    app: frontend
+  ports:
+  - port: 8080
+    targetPort: http

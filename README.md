@@ -20,6 +20,8 @@ For local metrics, traces, dashboards and alerts, see [observability](docs/obser
 
 For disposable load tests, financial races and controlled dependency outages, see the [performance lab](performance/README.md) and [measured results](docs/performance-results.md).
 
+Build local images with `scripts/deploy/build.sh`. See [container verification](docs/containerization.md) and [disposable Kubernetes setup](docs/kubernetes-deployment.md) before running `python3 -B scripts/deploy/smoke.py kind`. No images are published.
+
 ## Overview
 
 Distributed Trading Platform is a microservices-based trading application designed to simulate real-world order processing, trade execution, portfolio management, and market data handling using modern distributed system principles.
