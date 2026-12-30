@@ -84,17 +84,38 @@ def bootstrap(res, apply, kube):
     )
 
 
+def verify_sessions(cmd):
+    # PG16 filters other roles' TLS rows. Inspect only a boolean from the disposable
+    # database's local admin socket, without granting pg_read_all_stats to workloads.
+    result = run(
+        *cmd,
+        "psql",
+        "-XqAt",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        "postgres",
+        "-d",
+        "dtp",
+        "-c",
+        """begin read only;
+        select count(*) filter (where usename='dtp_app') > 0
+           and bool_and(coalesce(ssl,false))
+        from pg_stat_activity left join pg_stat_ssl using(pid)
+        where datname='dtp' and client_addr is not null;
+        commit;""",
+    )
+    require(result == "t", "Expected encrypted runtime sessions")
+    print(
+        "::notice::PostgreSQL runtime connections present and all database TCP sessions encrypted",
+        flush=True,
+    )
+
+
 def drill(kube, ready, cmd, name):
     uid = kube("get", "pvc", CLAIM, "-o", "jsonpath={.metadata.uid}")
     volume = owned(kube, uid)
-    require(
-        sql(
-            cmd,
-            "select count(*)>0 and bool_and(ssl) from pg_stat_ssl join pg_stat_activity using(pid) where datname='dtp' and client_addr is not null",
-        )
-        == "t",
-        "Expected TLS sessions",
-    )
+    verify_sessions(cmd)
     require(
         sql(
             cmd,

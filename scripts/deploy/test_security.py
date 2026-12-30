@@ -41,6 +41,19 @@ class SecurityPolicy(unittest.TestCase):
         with self.assertRaises(AssertionError):
             audit(docs, "dtp-persistent")
 
+    def test_session_check_fails_closed_on_missing_or_plain_connections(self):
+        from persistent import verify_sessions
+        from unittest.mock import patch
+
+        for result in ("", "f", "t"):
+            with patch("persistent.run", return_value=result) as probe:
+                if result == "t":
+                    verify_sessions([])
+                else:
+                    with self.assertRaises(ValueError):
+                        verify_sessions([])
+                self.assertIn("postgres", probe.call_args.args)
+
     def test_denial_needs_working_positive_controls(self):
         for status in (["0", "0", "0"], ["0", "60", "0"], ["7", "28", "0"], ["0", "28", "7"]):
             with self.assertRaises(ValueError):

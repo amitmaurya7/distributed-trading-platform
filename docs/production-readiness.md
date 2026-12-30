@@ -29,7 +29,7 @@ DTP-025 assesses a private, simulated trading lab. No retained hosting environme
 
 ## Local verification baseline
 
-Java 21 clean verify ran 456 tests across all seven services with zero failures or skips. JaCoCo measured 96.72% lines and 97.67% branches. Frontend coverage measured 97.93% lines and 93.01% branches. Chromium exercised the dashboard on a separate loopback port because the standard development port was occupied. The expired-session recovery drill restarted the service pair with a retired reservation token, rejected that token and the expired user JWT, and reconciled the existing hold using the original reference. All 21 deployment and release tests and six CI policy tests passed. The release policy rejected absent successful CI evidence and incompatible rollback history. No actual retained target was contacted.
+Java 21 clean verify ran 456 tests across all seven services with zero failures or skips. JaCoCo measured 96.72% lines and 97.67% branches. Frontend coverage measured 97.93% lines and 93.01% branches. Chromium exercised the dashboard on a separate loopback port because the standard development port was occupied. The expired-session recovery drill restarted the service pair with a retired reservation token, rejected that token and the expired user JWT, and reconciled the existing hold using the original reference. All 22 deployment and release tests and six CI policy tests passed. The release policy rejected absent successful CI evidence and incompatible rollback history. No actual retained target was contacted.
 
 ## Evidence to attach at review
 
