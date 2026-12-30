@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: schema
+        image: dtp/market-data-service:unbuilt
+        imagePullPolicy: Never
+        command:
+        - curl
+        - -fsS
+        - --retry
+        - '60'
+        - --retry-delay
+        - '4'
+        - --retry-all-errors
+        - --max-time
+        - '4'
+        - --cacert
+        - /trust/ca.crt
+        - https://user-service:8081/actuator/health
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            cpu: 100m
+            memory: 64Mi
+        volumeMounts:
+        - name: trust
+          mountPath: /trust
+          readOnly: true

@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dtp-lab
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: runtime
+data:
+  SERVER_SSL_ENABLED: 'true'
+  SERVER_SSL_CERTIFICATE: file:/tls/tls.crt
+  SERVER_SSL_CERTIFICATE_PRIVATE_KEY: file:/tls/tls.key
+  SERVER_SHUTDOWN: graceful
+  SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 20s
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health
+  MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: never
+  JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/trust/ca.jks -Djavax.net.ssl.trustStoreType=JKS
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: database
+data:
+  DB_URL: jdbc:postgresql://postgres:5432/dtp?sslmode=verify-full&sslrootcert=/trust/ca.crt
+  SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+  SPRING_JPA_SHOW_SQL: 'false'
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: '6'

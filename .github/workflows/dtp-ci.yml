@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   verify:
-    name: DTP Quality Gate
+    name: DTP regression
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
@@ -120,3 +120,51 @@ jobs:
           name: test-diagnostics
           path: diagnostics/tests.txt
           retention-days: 3
+
+  packaging:
+    name: Disposable container and Kubernetes checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: frontend/.nvmrc
+      - name: Install checksum-pinned deployment tools
+        run: |
+          scripts/deploy/tools.sh "$RUNNER_TEMP/dtp-tools"
+          echo "$RUNNER_TEMP/dtp-tools" >> "$GITHUB_PATH"
+          /usr/bin/python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+      - name: Check rendered schemas, secrets, network graph and pod restrictions
+        run: /usr/bin/python3 -B scripts/deploy/validate.py
+      - name: Build eight local images
+        run: scripts/deploy/build.sh
+      - name: Check metadata and scan runtime images
+        env:
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy
+        run: |
+          trivy image --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2
+          trivy image --download-java-db-only --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
+          /usr/bin/python3 -B scripts/deploy/images.py
+      - name: Prepare browser journey
+        working-directory: frontend
+        run: |
+          npm ci
+          npx --no-install playwright install --with-deps chromium
+      - name: Exercise isolated Kind deployment and restart
+        timeout-minutes: 20
+        run: /usr/bin/python3 -Bu scripts/deploy/smoke.py kind
+
+  gate:
+    name: DTP Quality Gate
+    needs: [verify, packaging]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both jobs to pass
+        run: |
+          test "${{ needs.verify.result }}" = success
+          test "${{ needs.packaging.result }}" = success
