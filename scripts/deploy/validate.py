@@ -57,6 +57,7 @@ def resources(text):
             "Namespace",
             "Service",
             "Deployment",
+            "StatefulSet",
             "NetworkPolicy",
             "ConfigMap",
         )
@@ -66,6 +67,7 @@ def resources(text):
 
 def verify(text, local):
     res = resources(text)
+    assert not any(k == "StatefulSet" for k, _ in res)
     assert res["NetworkPolicy", "deny-default"]["spec"] == {
         "podSelector": {},
         "policyTypes": ["Ingress", "Egress"],

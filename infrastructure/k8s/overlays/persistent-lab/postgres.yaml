@@ -1,0 +1,142 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        ports:
+        - name: db
+          containerPort: 5432
+        env:
+        - name: POSTGRES_DB
+          value: dtp
+        - name: PGDATA
+          value: /data/pg
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-admin
+              key: POSTGRES_PASSWORD
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: db-login
+              key: DB_PASSWORD
+        - name: ALLOW_INIT
+          value: 'no'
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 150m
+            memory: 192Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - pg_isready -h 127.0.0.1 -U dtp -d dtp && psql -XAt -U dtp -d dtp -c
+              "show ssl" | grep -qx on
+          timeoutSeconds: 4
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: run
+          mountPath: /var/run/postgresql
+        - name: data
+          mountPath: /data
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        - name: config
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+        command:
+        - sh
+        - -ec
+        - "if [ ! -s \"$PGDATA/PG_VERSION\" ]; then\n  test \"$ALLOW_INIT\" = yes\
+          \ && test ! -e \"$PGDATA\" || exit 1\nfi\nexec docker-entrypoint.sh postgres\
+          \ -c ssl=on -c ssl_cert_file=/tls/tls.crt -c ssl_key_file=/tls/tls.key -c\
+          \ hba_file=/docker-entrypoint-initdb.d/pg_hba.conf\n"
+        startupProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - pg_isready -h 127.0.0.1 -U dtp -d dtp && psql -XAt -U dtp -d dtp -c
+              "show ssl" | grep -qx on
+          failureThreshold: 60
+          periodSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi
+      - name: run
+        emptyDir:
+          sizeLimit: 8Mi
+      - name: tls
+        secret:
+          secretName: postgres-tls
+          defaultMode: 288
+      - name: config
+        configMap:
+          name: postgres-config
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 90
+  serviceName: postgres
+  updateStrategy:
+    type: OnDelete
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      labels:
+        dtp-owner: persistent-lab
+    spec:
+      storageClassName: standard
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+  ports:
+  - port: 5432
+    targetPort: db
+  clusterIP: None
